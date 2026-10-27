@@ -558,7 +558,8 @@ class KafkaServer(
             sessionIdRange,
             shardNum
           ))
-        val fetchManager = new FetchManager(Time.SYSTEM, new FetchSessionCache(fetchSessionCacheShards))
+        val fetchManager = new FetchManager(Time.SYSTEM, new FetchSessionCache(fetchSessionCacheShards),
+          config.maxPartitionsPerFetchSession)
 
         // Start RemoteLogManager before broker start serving the requests.
         remoteLogManagerOpt.foreach { rlm =>
