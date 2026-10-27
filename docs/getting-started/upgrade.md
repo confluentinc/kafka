@@ -55,6 +55,7 @@ Note: Apache Kafka 4.0 only supports KRaft mode - ZooKeeper mode has been remove
   * [KAFKA-19571](https://issues.apache.org/jira/browse/KAFKA-19012): This ticket fixes a critical race condition that can lead to a log directory being marked "offline."
   * [KAFKA-19479](https://issues.apache.org/jira/browse/KAFKA-19479): Fixes an issue in Kafka Streams when processing.guarantee=at_least_once doesn't hold the delivery guarantees.
   * [KAFKA-19760](https://issues.apache.org/jira/browse/KAFKA-19760): The group coordinator's overly optimistic behavior about compression ratios caused RecordTooLargeExceptions. See the JIRA ticket for more details.
+  * Brokers now limit the number of partitions that a fetch session can cache. The new broker config `max.partitions.per.fetch.session` (default 10000) sets the limit. A fetch that would exceed it is served without a fetch session, so the consumer or follower keeps fetching but sends full fetch requests. If a consumer fetches more than 10,000 partitions from one broker, or a replica fetcher thread fetches more than 10,000 partitions from one leader, raise the limit. For followers, increasing `num.replica.fetchers` also helps, because it spreads each leader's partitions across more fetch sessions. The new `kafka.server:type=FetchSessionCache,name=FetchSessionPartitionLimitExceededPerSec` metric counts the fetches that are served without a fetch session because of the limit.
 
 
 ### Notable changes in 4.0.1
