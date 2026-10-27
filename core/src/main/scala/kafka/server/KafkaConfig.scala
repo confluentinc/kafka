@@ -210,6 +210,7 @@ object Defaults {
 
   /** ********* Fetch Configuration **************/
   val MaxIncrementalFetchSessionCacheSlots = 1000
+  val MaxPartitionsPerFetchSession = 10000
   val MessageMaxArrayLength = MessageUtil.MAX_ARRAY_LENGTH
   val FetchMaxBytes = 55 * 1024 * 1024
 
@@ -562,6 +563,7 @@ object KafkaConfig {
 
   /** ********* Fetch Configuration **************/
   val MaxIncrementalFetchSessionCacheSlots = "max.incremental.fetch.session.cache.slots"
+  val MaxPartitionsPerFetchSession = "max.partitions.per.fetch.session"
   val MessageMaxArrayLength = "message.max.array.length"
   val FetchMaxBytes = "fetch.max.bytes"
 
@@ -1052,6 +1054,10 @@ object KafkaConfig {
 
   /** ********* Fetch Configuration **************/
   val MaxIncrementalFetchSessionCacheSlotsDoc = "The maximum number of incremental fetch sessions that we will maintain."
+  val MaxPartitionsPerFetchSessionDoc = "The maximum number of partitions a single incremental fetch session may cache. " +
+    "Full fetch requests with more partitions, and incremental fetch requests that would grow a session beyond it, are served without a session " +
+    "instead of being rejected. Replica fetchers whose partitions from one leader exceed this limit lose incremental fetch " +
+    "sessions entirely, so raise it (or num.replica.fetchers) on brokers with very large per-leader partition counts."
   val MessageMaxArrayLengthDoc = "The maximum number of elements the protocol message readers accept for any single array, rejecting " +
     "larger declarations before reading them. Applies to every message this process parses, including " +
     "requests, responses and on-disk state such as producer snapshots. Raise it if a legitimate message " +
@@ -1409,6 +1415,7 @@ object KafkaConfig {
 
       /** ********* Fetch Configuration **************/
       .define(MaxIncrementalFetchSessionCacheSlots, INT, Defaults.MaxIncrementalFetchSessionCacheSlots, atLeast(0), MEDIUM, MaxIncrementalFetchSessionCacheSlotsDoc)
+      .define(MaxPartitionsPerFetchSession, INT, Defaults.MaxPartitionsPerFetchSession, atLeast(1), MEDIUM, MaxPartitionsPerFetchSessionDoc)
       .define(MessageMaxArrayLength, INT, Defaults.MessageMaxArrayLength, atLeast(1), LOW, MessageMaxArrayLengthDoc)
       .define(FetchMaxBytes, INT, Defaults.FetchMaxBytes, atLeast(1024), MEDIUM, FetchMaxBytesDoc)
 
@@ -2081,6 +2088,7 @@ class KafkaConfig private(doLog: Boolean, val props: java.util.Map[_, _], dynami
 
   /** ********* Fetch Configuration **************/
   val maxIncrementalFetchSessionCacheSlots = getInt(KafkaConfig.MaxIncrementalFetchSessionCacheSlots)
+  val maxPartitionsPerFetchSession = getInt(KafkaConfig.MaxPartitionsPerFetchSession)
   val messageMaxArrayLength = getInt(KafkaConfig.MessageMaxArrayLength)
   val fetchMaxBytes = getInt(KafkaConfig.FetchMaxBytes)
 
