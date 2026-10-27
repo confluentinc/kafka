@@ -89,6 +89,7 @@ If you are upgrading from version 0.11.0.x or above, and you have not overridden
   * More metrics related to Tiered Storage have been introduced. They should improve the operational experience of running Tiered Storage in production. For more detailed information, please refer to [KIP-963](https://cwiki.apache.org/confluence/display/KAFKA/KIP-963%3A+Additional+metrics+in+Tiered+Storage). 
   * Kafka Streams ships multiple KIPs for IQv2 support. See the [Kafka Streams upgrade section](/37/documentation/streams/upgrade-guide#streams_api_changes_370) for more details. 
   * All the notable changes are present in the [blog post announcing the 3.7.0 release.](https://kafka.apache.org/blog#apache_kafka_370_release_announcement)
+  * Brokers now limit the number of partitions that a fetch session can cache. The new broker config `max.partitions.per.fetch.session` (default 10000) sets the limit. A fetch that would exceed it is served without a fetch session, so the consumer or follower keeps fetching but sends full fetch requests. If a consumer fetches more than 10,000 partitions from one broker, or a replica fetcher thread fetches more than 10,000 partitions from one leader, raise the limit. For followers, increasing `num.replica.fetchers` also helps, because it spreads each leader's partitions across more fetch sessions. The new `kafka.server:type=FetchSessionCache,name=FetchSessionPartitionLimitExceededPerSec` metric counts the fetches that are served without a fetch session because of the limit.
 
 
 
