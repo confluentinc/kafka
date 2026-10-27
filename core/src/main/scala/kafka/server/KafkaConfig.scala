@@ -332,6 +332,7 @@ object KafkaConfig {
 
       /** ********* Request Limit Configuration ***********/
       .define(ServerConfigs.MAX_REQUEST_PARTITION_SIZE_LIMIT_CONFIG, INT, ServerConfigs.MAX_REQUEST_PARTITION_SIZE_LIMIT_DEFAULT, atLeast(1), MEDIUM, ServerConfigs.MAX_REQUEST_PARTITION_SIZE_LIMIT_DOC)
+      .define(ServerConfigs.MESSAGE_MAX_ARRAY_LENGTH_CONFIG, INT, ServerConfigs.MESSAGE_MAX_ARRAY_LENGTH_DEFAULT, atLeast(1), LOW, ServerConfigs.MESSAGE_MAX_ARRAY_LENGTH_DOC)
 
       /** ********* Kafka Metrics Configuration ***********/
       .define(MetricConfigs.METRIC_NUM_SAMPLES_CONFIG, INT, MetricConfigs.METRIC_NUM_SAMPLES_DEFAULT, atLeast(1), LOW, MetricConfigs.METRIC_NUM_SAMPLES_DOC)
@@ -1043,6 +1044,7 @@ class KafkaConfig private(doLog: Boolean, val props: java.util.Map[_, _], dynami
 
   /** ********* Fetch Configuration **************/
   val maxIncrementalFetchSessionCacheSlots = getInt(ServerConfigs.MAX_INCREMENTAL_FETCH_SESSION_CACHE_SLOTS_CONFIG)
+  val messageMaxArrayLength = getInt(ServerConfigs.MESSAGE_MAX_ARRAY_LENGTH_CONFIG)
   val fetchMaxBytes = getInt(ServerConfigs.FETCH_MAX_BYTES_CONFIG)
 
   /** ********* Request Limit Configuration ***********/
