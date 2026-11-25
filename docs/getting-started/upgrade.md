@@ -40,7 +40,7 @@ type: docs
   * The `--under-min-isr-partitions` and `--at-min-isr-partitions` options of `kafka-topics.sh` now compare the ISR size with the effective minimum, which is the lesser of `min.insync.replicas` and the partition's replica count. This is the value brokers have used since 3.7 to accept `acks=all` writes. Previously the tool used `min.insync.replicas` as configured, so when it was larger than the replica count, healthy partitions were reported as under min ISR. Brokers running 3.6 or older still use the configured value, so for such partitions the tool's output does not match those brokers. For further details, please refer to [KAFKA-21377](https://issues.apache.org/jira/browse/KAFKA-21377).
   * Brokers now limit the memory that TLSv1.3 KeyUpdates and other post-handshake messages can use on a connection. Two new dynamic broker configs control this:
     * `ssl.max.net.write.buffer.bytes` (default 128 KiB) caps a connection's TLS write buffer. If a peer fills it by not reading, the broker closes the connection.
-    * `ssl.held.post.handshake.messages.max.read.bytes` (default 10 GiB) sets how much data the broker reads before it sends the KeyUpdates it is holding. Set it to 0 to send them right away. Holding them makes it less likely that OpenSSL clients, such as librdkafka, fail with `bad length`.
+    * `ssl.held.post.handshake.messages.max.read.bytes` (default 10 GiB) sets how much data the broker reads before it sends the KeyUpdates it is holding. Set it to 0 to send them at the end of each read. Holding them makes it less likely that OpenSSL clients, such as librdkafka, fail with `bad length`.
 
 ## Upgrading to 4.4.0
 
