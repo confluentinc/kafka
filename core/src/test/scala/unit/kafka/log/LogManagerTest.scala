@@ -846,9 +846,11 @@ class LogManagerTest {
   @Test
   def testShutdownRemovesLogDirectoryGauges(): Unit = {
     val logManagerClassName = classOf[LogManager].getSimpleName
-    // the per-directory gauges of this test's (unique) log directory
+    // the per-directory gauges of this test's (unique) log directory; the metric scope carries the directory with
+    // every '.' replaced by '_' (KafkaMetricsGroup.toScope), and a temporary directory path can have dots in it
+    val logDirInScope = logDir.getAbsolutePath.replace('.', '_')
     def dirGaugeNames: Set[String] = KafkaYammerMetrics.defaultRegistry.allMetrics.asScala.keys
-      .filter(m => m.getType == logManagerClassName && m.getScope != null && m.getScope.contains(logDir.getAbsolutePath))
+      .filter(m => m.getType == logManagerClassName && m.getScope != null && m.getScope.contains(logDirInScope))
       .map(_.getName).toSet
 
     assertEquals(Set("LogDirectoryOffline", "LogDirectoryCordoned"), dirGaugeNames)
