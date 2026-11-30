@@ -78,6 +78,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.apache.kafka.server.config.ReplicationConfigs.INTER_BROKER_LISTENER_NAME_CONFIG;
@@ -588,28 +589,34 @@ public class KafkaClusterTestKit implements AutoCloseable {
     }
 
     public void startup() throws ExecutionException, InterruptedException {
-        List<Future<?>> controllerFutures = new ArrayList<>();
-        List<Future<?>> brokerFutures = new ArrayList<>();
+        List<Entry<String, Future<?>>> controllerFutures = new ArrayList<>();
+        List<Entry<String, Future<?>>> brokerFutures = new ArrayList<>();
         try {
             // Startup order matches `KafkaRaftServer`: controllers before brokers.
             // Submit all controllers concurrently (avoids deadlocking a multi-controller
             // quorum), then await them before starting brokers so a broker can't fail
             // catching up to a not-yet-ready controller and leak threads (KAFKA-15104).
-            for (ControllerServer controller : controllers.values()) {
-                controllerFutures.add(executorService.submit(controller::startup));
+            // One deadline bounds the startup of the whole cluster.
+            long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(STARTUP_TIMEOUT_MS);
+            for (Entry<Integer, ControllerServer> entry : controllers.entrySet()) {
+                ControllerServer controller = entry.getValue();
+                controllerFutures.add(new SimpleImmutableEntry<>("controller" + entry.getKey(),
+                    executorService.submit(controller::startup)));
             }
-            for (Future<?> future : controllerFutures) {
-                future.get();
+            for (Entry<String, Future<?>> entry : controllerFutures) {
+                awaitFuture(entry.getValue(), deadlineNs, entry.getKey() + " to start up");
             }
-            for (BrokerServer broker : brokers.values()) {
-                brokerFutures.add(executorService.submit(broker::startup));
+            for (Entry<Integer, BrokerServer> entry : brokers.entrySet()) {
+                BrokerServer broker = entry.getValue();
+                brokerFutures.add(new SimpleImmutableEntry<>("broker" + entry.getKey(),
+                    executorService.submit(broker::startup)));
             }
-            for (Future<?> future : brokerFutures) {
-                future.get();
+            for (Entry<String, Future<?>> entry : brokerFutures) {
+                awaitFuture(entry.getValue(), deadlineNs, entry.getKey() + " to start up");
             }
-        } catch (Exception e) {
-            brokerFutures.forEach(future -> future.cancel(true));
-            controllerFutures.forEach(future -> future.cancel(true));
+        } catch (ExecutionException | InterruptedException | RuntimeException e) {
+            brokerFutures.forEach(entry -> entry.getValue().cancel(true));
+            controllerFutures.forEach(entry -> entry.getValue().cancel(true));
             throw e;
         }
     }
@@ -728,7 +735,9 @@ public class KafkaClusterTestKit implements AutoCloseable {
         // If we choose a standby controller, we will wait slightly longer.
         ControllerServer controllerServer = controllers.values().iterator().next();
         Controller controller = controllerServer.controller();
-        controller.waitForReadyBrokers(brokers.size()).get();
+        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(STARTUP_TIMEOUT_MS);
+        awaitFuture(controller.waitForReadyBrokers(brokers.size()), deadlineNs,
+            "the controller to mark all brokers ready");
 
         // make sure metadata cache in each broker server is up-to-date
         TestUtils.waitForCondition(() ->
@@ -887,7 +896,9 @@ public class KafkaClusterTestKit implements AutoCloseable {
                 futureEntries.add(new SimpleImmutableEntry<>("broker" + brokerId,
                     executorService.submit((Runnable) broker::shutdown)));
             }
-            waitForAllFutures(futureEntries);
+            // A failed or stuck broker shutdown is kept and rethrown below: the controllers are shut down anyway, so
+            // they are not left running in this test JVM.
+            Exception failure = awaitShutdownPhase(futureEntries, null);
             futureEntries.clear();
             for (Entry<Integer, ControllerServer> entry : controllers.entrySet()) {
                 int controllerId = entry.getKey();
@@ -895,7 +906,10 @@ public class KafkaClusterTestKit implements AutoCloseable {
                 futureEntries.add(new SimpleImmutableEntry<>("controller" + controllerId,
                     executorService.submit(controller::shutdown)));
             }
-            waitForAllFutures(futureEntries);
+            failure = awaitShutdownPhase(futureEntries, failure);
+            if (failure != null) {
+                throw failure;
+            }
             futureEntries.clear();
             if (deleteOnClose) {
                 Utils.delete(baseDirectory);
@@ -918,12 +932,60 @@ public class KafkaClusterTestKit implements AutoCloseable {
         faultHandlerFactory.nonFatalFaultHandler().maybeRethrowFirstException();
     }
 
+    // Upper bounds for cluster startup, readiness and shutdown. A controller or broker that never finishes starting or
+    // stopping now fails the test with a clear error instead of blocking its test JVM until the CI job is killed.
+    private static final long STARTUP_TIMEOUT_MS = TimeUnit.MINUTES.toMillis(3);
+    private static final long SHUTDOWN_TIMEOUT_MS = TimeUnit.MINUTES.toMillis(2);
+
+    // deadlineNs is a System.nanoTime() value, so a wall-clock step can't shorten or stretch the bound.
+    private static void awaitFuture(Future<?> future, long deadlineNs, String what)
+            throws ExecutionException, InterruptedException {
+        try {
+            future.get(Math.max(0, deadlineNs - System.nanoTime()), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException e) {
+            throw new RuntimeException("Timed out waiting for " + what, e);
+        }
+    }
+
+    // Waits for one shutdown phase. On a failure the futures of the phase that are still running are cancelled and the
+    // failure is returned (as a suppressed exception of an earlier one, if there is one) instead of thrown.
+    private Exception awaitShutdownPhase(List<Entry<String, Future<?>>> futureEntries, Exception earlier) {
+        try {
+            waitForAllFutures(futureEntries);
+            return earlier;
+        } catch (Exception e) {
+            for (Entry<String, Future<?>> entry : futureEntries) {
+                entry.getValue().cancel(true);
+            }
+            if (earlier == null) {
+                return e;
+            }
+            earlier.addSuppressed(e);
+            return earlier;
+        }
+    }
+
     private void waitForAllFutures(List<Entry<String, Future<?>>> futureEntries)
             throws Exception {
+        // Wait for every node up to the shared deadline, so one failed or stuck node doesn't get the others cancelled
+        // while their shutdown is still running normally.
+        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(SHUTDOWN_TIMEOUT_MS);
+        Exception failure = null;
         for (Entry<String, Future<?>> entry : futureEntries) {
             log.debug("waiting for {} to shut down.", entry.getKey());
-            entry.getValue().get();
-            log.debug("{} successfully shut down.", entry.getKey());
+            try {
+                awaitFuture(entry.getValue(), deadlineNs, entry.getKey() + " to shut down");
+                log.debug("{} successfully shut down.", entry.getKey());
+            } catch (ExecutionException | RuntimeException e) {
+                if (failure == null) {
+                    failure = e;
+                } else {
+                    failure.addSuppressed(e);
+                }
+            }
+        }
+        if (failure != null) {
+            throw failure;
         }
     }
 
