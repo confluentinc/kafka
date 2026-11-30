@@ -614,7 +614,7 @@ public class KafkaClusterTestKit implements AutoCloseable {
             for (Entry<String, Future<?>> entry : brokerFutures) {
                 awaitFuture(entry.getValue(), deadlineNs, entry.getKey() + " to start up");
             }
-        } catch (Exception e) {
+        } catch (ExecutionException | InterruptedException | RuntimeException e) {
             brokerFutures.forEach(entry -> entry.getValue().cancel(true));
             controllerFutures.forEach(entry -> entry.getValue().cancel(true));
             throw e;
