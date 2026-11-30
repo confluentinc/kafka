@@ -21,7 +21,7 @@ import java.util.Collections
 import java.util.concurrent.{ExecutionException, TimeUnit}
 import kafka.api.IntegrationTestHarness
 import kafka.utils.TestUtils.{Checkpoint, LogDirFailureType, Roll, waitUntilTrue}
-import kafka.utils.{CoreUtils, TestInfoUtils, TestUtils}
+import kafka.utils.{TestInfoUtils, TestUtils}
 import org.apache.kafka.clients.consumer.Consumer
 import org.apache.kafka.clients.producer.{ProducerConfig, ProducerRecord}
 import org.apache.kafka.common.TopicPartition
@@ -36,6 +36,7 @@ import org.junit.jupiter.params.ParameterizedTest
 
 import java.nio.file.Files
 import scala.jdk.CollectionConverters._
+import scala.util.Try
 
 /**
   * Test whether clients can produce and consume when there is log directory failure
@@ -217,12 +218,23 @@ class LogDirFailureTest extends IntegrationTestHarness {
     // Make log directory of the partition on the leader broker inaccessible by replacing it with a file
     val localLog = leaderBroker.replicaManager.localLogOrException(partition)
     val logDir = localLog.dir.getParentFile
-    CoreUtils.swallow(Utils.delete(logDir), this)
+
+    // Force delete the directory and all its contents with retry logic
+    if (logDir.exists()) {
+      waitUntilTrue(
+        () => Try(Utils.delete(logDir)).isSuccess,
+        s"Failed to delete directory $logDir after retries"
+      )
+    }
+
+    // Wait for directory deletion to complete
+    waitUntilTrue(() => !logDir.exists(), "Expected log directory to be deleted", 5000L)
+
     Files.createFile(logDir.toPath)
     assertTrue(logDir.isFile)
 
     if (failureType == Roll) {
-      assertThrows(classOf[KafkaStorageException], () => leaderBroker.replicaManager.getLog(partition).get.roll())
+      assertThrows(classOf[KafkaStorageException], () => localLog.roll())
     } else if (failureType == Checkpoint) {
       leaderBroker.replicaManager.checkpointHighWatermarks()
     }
