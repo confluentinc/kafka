@@ -150,7 +150,7 @@ public class BrokerSecurityConfigs {
         + "It holds a TLS record of output, and grows only for unsent TLS post-handshake messages, such as KeyUpdates, "
         + "which the JDK wraps in 43 bytes each. Those TLS post-handshake messages caused by records with data wait "
         + "until the next write, until ssl.held.post.handshake.messages.max.read.bytes has since been read, "
-        + "or until 16 of them are unsent. Those caused by records without data are sent together once the read ends, "
+        + "or until a read ends with 16 of them unsent. Those caused by records without data are sent together once the read ends, "
         + "if the socket takes them. The engine needs room for a whole TLS record, about 16KB, to wrap each message, "
         + "so the buffer may grow to two TLS records, and sends what it holds rather than grow past that. "
         + "It grows further only while the socket does not take the bytes, and the connection closes rather than "

@@ -111,13 +111,10 @@ public class SslNetWriteBufferTest {
     }
 
     /**
-     * Wraps a message the way SslTransportLayer does: sends first if enough are held, and on BUFFER_OVERFLOW sends a
-     * full batch, grows the buffer if there is still no room, and retries.
+     * Wraps a message the way SslTransportLayer does: on BUFFER_OVERFLOW sends a full batch, grows the buffer if there is
+     * still no room, and retries.
      */
     private void wrapMessage(SslNetWriteBuffer buffer, boolean replyToPeer) throws IOException {
-        if (buffer.shouldSendHeld()) {
-            buffer.writeTo(socket);
-        }
         while (buffer.wrapPostHandshakeMessage(engine, replyToPeer).getStatus() == Status.BUFFER_OVERFLOW) {
             int unsentBefore = buffer.remaining();
             if (buffer.isBatchFull()) {
@@ -157,9 +154,10 @@ public class SslNetWriteBufferTest {
     @Test
     public void testGrowForRecordFollowsPacketSize() {
         packetSize.set(2 * PACKET);
-        buffer.growForRecord();
+        assertTrue(buffer.growForRecord());
         assertEquals(2 * PACKET, buffer.capacity());
         assertFalse(buffer.hasRemaining());
+        assertFalse(buffer.growForRecord(), "A packet is already free");
     }
 
     @Test
@@ -168,10 +166,8 @@ public class SslNetWriteBufferTest {
             wrapMessage(buffer, false);
         }
         assertFalse(buffer.shouldSendAfterRead());
-        assertFalse(buffer.shouldSendHeld());
         wrapMessage(buffer, false);
         assertTrue(buffer.shouldSendAfterRead());
-        assertTrue(buffer.shouldSendHeld());
         assertEquals(0, socket.writes);
         assertTrue(buffer.writeTo(socket));
         assertFalse(buffer.shouldSendAfterRead(), "Sending resets the held messages");
@@ -197,7 +193,6 @@ public class SslNetWriteBufferTest {
         for (int i = 0; i < messages; i++) {
             wrapMessage(buffer, true);
         }
-        assertFalse(buffer.shouldSendHeld(), "Replies to the peer don't count toward the held KeyUpdates");
         assertEquals(0, socket.writes);
         assertTrue(buffer.shouldSendAfterRead());
         assertTrue(buffer.writeTo(socket));
@@ -243,19 +238,19 @@ public class SslNetWriteBufferTest {
     }
 
     @Test
-    public void testShrinksToTheCapacityARecordNeeds() throws IOException {
-        packetSize.set(2 * PACKET);
-        buffer.growForRecord();
-        socket.accept = 0;
-        // Enough to grow past the record's capacity.
-        for (int i = 0; i < 2; i++) {
+    public void testSendsBeforeClosingWhenTheMaxCapacityHoldsLessThanABatch() throws IOException {
+        // The packet size grew, so the max capacity has room for less than two packets.
+        packetSize.set(5 * PACKET);
+        // One more than fit along with a free packet in the max capacity.
+        int messages = (MAX_CAPACITY - 5 * PACKET) / MESSAGE + 2;
+        for (int i = 0; i < messages; i++) {
             wrapMessage(buffer, true);
         }
-        assertEquals(4 * PACKET, buffer.capacity());
-        socket.accept = Integer.MAX_VALUE;
+        assertEquals(1, socket.writes, "Sent once the buffer could not grow");
+        assertEquals((messages - 1) * MESSAGE, socket.bytes);
         assertTrue(buffer.writeTo(socket));
         buffer.shrinkIfSent();
-        assertEquals(2 * PACKET, buffer.capacity());
+        assertEquals(5 * PACKET, buffer.capacity(), "The buffer shrinks back to the current packet size");
     }
 
     @Test

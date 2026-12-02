@@ -143,7 +143,6 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
     public void configure(Map<String, ?> configs) throws KafkaException {
         try {
             this.configs = configs;
-            this.limits = SslTransportLayer.Limits.fromConfigs(connectionMode, configs);
             if (connectionMode == ConnectionMode.SERVER) {
                 createServerCallbackHandlers(configs);
                 createConnectionsMaxReauthMsMap(configs);
@@ -178,6 +177,7 @@ public class SaslChannelBuilder implements ChannelBuilder, ListenerReconfigurabl
                     maybeAddNativeGssapiCredentials(subject);
             }
             if (this.securityProtocol == SecurityProtocol.SASL_SSL) {
+                this.limits = SslTransportLayer.Limits.fromConfigs(connectionMode, configs);
                 // Disable SSL client authentication as we are using SASL authentication
                 this.sslFactory = new SslFactory(connectionMode, sslClientAuthOverride, isInterBrokerListener);
                 this.sslFactory.configure(configs);

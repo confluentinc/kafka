@@ -39,10 +39,10 @@ import javax.net.ssl.SSLException;
  * batches:
  * <ul>
  *     <li>KeyUpdates the engine starts on its own, once its key has been used enough, when it reads records with
- *     data. They are held until the next write, because an OpenSSL peer fails if a KeyUpdate arrives while it is
- *     writing. They are still sent once a few are held, so that they go out in short bursts, since BoringSSL fails
- *     after 32 KeyUpdates in a row, or once enough data was read, so that a peer we never write to, such as a producer
- *     using acks=0, gets them too.</li>
+ *     data. They are held until the next write, because an OpenSSL peer fails if two KeyUpdates arrive while it is
+ *     writing. They are still sent at the end of a read once a few are held, so that they go out in short bursts,
+ *     since BoringSSL fails after 32 KeyUpdates in a row, or once enough data was read, so that a peer we never write
+ *     to, such as a producer using acks=0, gets them too.</li>
  *     <li>Replies to the peer's post-handshake messages, such as its KeyUpdates, which arrive in records without
  *     data. They are not held, and are sent once the read has unwrapped what it read.</li>
  *     <li>The engine needs room for a whole packet to wrap even a small message, and returns BUFFER_OVERFLOW
@@ -51,8 +51,8 @@ import javax.net.ssl.SSLException;
  *     and shrinks back to one record at the end of the read that sends them.</li>
  * </ul>
  *
- * <p>This class never writes to the socket on its own. {@link SslTransportLayer} asks {@link #shouldSendHeld()},
- * {@link #isBatchFull()} and {@link #shouldSendAfterRead()}, and calls {@link #writeTo(WritableByteChannel)}.
+ * <p>This class never writes to the socket on its own. {@link SslTransportLayer} asks {@link #isBatchFull()} and
+ * {@link #shouldSendAfterRead()}, and calls {@link #writeTo(WritableByteChannel)}.
  */
 final class SslNetWriteBuffer {
     private final IntSupplier packetSize;
@@ -61,8 +61,8 @@ final class SslNetWriteBuffer {
 
     // In read mode between calls: its position to its limit are the unsent bytes.
     private ByteBuffer buffer;
-    // The capacity one record needs: the packet size when the buffer was created or last grew for a record. The
-    // buffer grows past it only for post-handshake messages.
+    // The capacity one record needs: the largest packet size read from the engine. The buffer grows past it only for
+    // post-handshake messages.
     private int recordCapacity;
     // Unsent KeyUpdates the engine started on its own, which are held.
     private int engineStartedMessages;
@@ -80,6 +80,15 @@ final class SslNetWriteBuffer {
         this.log = log;
         this.recordCapacity = packetSize.getAsInt();
         this.buffer = emptyBuffer(recordCapacity);
+    }
+
+    /**
+     * The engine's current packet size, which only grows. Also keeps {@link #recordCapacity} up to date with it, so the
+     * buffer shrinks back to the size a record needs now.
+     */
+    private int currentPacketSize() {
+        recordCapacity = Math.max(recordCapacity, packetSize.getAsInt());
+        return recordCapacity;
     }
 
     private static ByteBuffer emptyBuffer(int capacity) {
@@ -132,6 +141,9 @@ final class SslNetWriteBuffer {
      * Drops the unsent bytes, for a peer that has disconnected.
      */
     void discard() {
+        if (buffer.hasRemaining()) {
+            log.debug("Discarding write buffer {} since peer has disconnected", buffer);
+        }
         buffer.position(0);
         buffer.limit(0);
         clearPostHandshakeMessages();
@@ -202,10 +214,14 @@ final class SslNetWriteBuffer {
      * rather than grow past it. Asked after the engine found less than a packet free to wrap the next one. A batch is
      * then two packets: a packet of unsent bytes, about 390 KeyUpdates of 43 bytes, and the free packet the engine
      * needs. Replies to the peer can fill it, since one read may unwrap any number of the peer's KeyUpdates. KeyUpdates
-     * the engine started are sent once 16 are held, {@code 16 * 43 = 688} bytes.
+     * the engine started are sent at the end of a read once 16 are held, {@code 16 * 43 = 688} bytes. The batch is also
+     * full once the buffer cannot grow to fit another packet, so it is sent before the connection closes at
+     * {@code ssl.max.net.write.buffer.bytes}, which may hold less than two packets once the packet size grew.
      */
     boolean isBatchFull() {
-        return buffer.remaining() > packetSize.getAsInt();
+        int packetSize = currentPacketSize();
+        int unsentBytes = buffer.remaining();
+        return unsentBytes > packetSize || unsentBytes + packetSize > limits.maxNetWriteBufferBytes;
     }
 
     /**
@@ -218,7 +234,7 @@ final class SslNetWriteBuffer {
      */
     boolean growIfNoRoom() throws SSLException {
         int unsentBytes = buffer.remaining();
-        int required = unsentBytes + packetSize.getAsInt();
+        int required = unsentBytes + currentPacketSize();
         if (required <= buffer.capacity()) {
             return false;
         }
@@ -235,16 +251,19 @@ final class SslNetWriteBuffer {
     /**
      * After the engine returned BUFFER_OVERFLOW wrapping into an empty buffer, because its packet size grew, grows the
      * buffer to the new packet size so the wrap can be retried.
+     *
+     * @return whether it grew. If not, the buffer already had a packet free, so retrying the wrap would overflow again.
      */
-    void growForRecord() {
+    boolean growForRecord() {
         if (buffer.hasRemaining()) {
             throw new IllegalStateException("Buffer overflow with " + buffer.remaining() + " bytes unsent");
         }
-        int size = packetSize.getAsInt();
-        if (buffer.capacity() < size) {
-            recordCapacity = size;
-            buffer = emptyBuffer(size);
+        int size = currentPacketSize();
+        if (buffer.capacity() >= size) {
+            return false;
         }
+        buffer = emptyBuffer(size);
+        return true;
     }
 
     /**
@@ -265,11 +284,7 @@ final class SslNetWriteBuffer {
         return peerReplies > 0 || shouldSendHeld();
     }
 
-    /**
-     * Whether enough KeyUpdates the engine started are held that they are sent before wrapping another post-handshake
-     * message.
-     */
-    boolean shouldSendHeld() {
+    private boolean shouldSendHeld() {
         return engineStartedMessages >= SslTransportLayer.Limits.MAX_HELD_MESSAGES ||
             (engineStartedMessages > 0 && bytesReadWhileHeld >= limits.heldMessagesMaxReadBytes);
     }

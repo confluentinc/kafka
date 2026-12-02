@@ -2814,30 +2814,65 @@ public class SslTransportLayerTest {
     }
 
     /**
-     * Tests that a server sends a TLSv1.3 post-handshake message when its SSL engine first wraps nothing because it
-     * needs to run a task, rather than closing the connection for making no progress.
+     * Tests that a write fails when its SSL engine finds no room in netWriteBuffer to wrap a record even with a packet
+     * free, rather than retrying the wrap forever.
      */
     @Test
-    public void testServerSendsPostHandshakeMessageAfterWrapNeedingTask() throws Exception {
+    public void testWriteFailsOnWrapBufferOverflowWithAPacketFree() throws Exception {
         Args args = new Args("TLSv1.3", false);
-        AtomicBoolean needTask = new AtomicBoolean();
+        AtomicBoolean overflowWraps = new AtomicBoolean();
         UnaryOperator<SSLEngine> serverEngineWrapper = sslEngine -> {
             Answer<Object> delegate = AdditionalAnswers.delegatesTo(sslEngine);
             return mock(SSLEngine.class, invocation -> {
-                if (invocation.getMethod().getName().equals("wrap") && invocation.getArguments().length == 2 &&
-                        !((ByteBuffer) invocation.getArgument(0)).hasRemaining() && needTask.getAndSet(false)) {
-                    return new SSLEngineResult(SSLEngineResult.Status.OK, SSLEngineResult.HandshakeStatus.NEED_TASK, 0, 0);
+                if (overflowWraps.get() && invocation.getMethod().getName().equals("wrap") &&
+                        invocation.getArguments().length == 2 && ((ByteBuffer) invocation.getArgument(0)).hasRemaining()) {
+                    return new SSLEngineResult(SSLEngineResult.Status.BUFFER_OVERFLOW,
+                        SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING, 0, 0);
                 }
                 return delegate.answer(invocation);
             });
         };
         try (RawTlsConnection connection = new RawTlsConnection(builder -> builder.configure(args.sslServerConfigs),
                 args.sslClientConfigs, serverEngineWrapper)) {
-            needTask.set(true);
+            overflowWraps.set(true);
+            SSLException e = assertThrows(SSLException.class,
+                () -> connection.serverTransportLayer.get().write(ByteBuffer.wrap(new byte[10])));
+            assertEquals("SSL engine needs more than its packet buffer size to wrap a TLS record", e.getMessage());
+        }
+    }
+
+    /**
+     * Tests that a server sends a TLSv1.3 post-handshake message when its SSL engine first wraps nothing twice in a row
+     * because it needs to run a task each time, rather than closing the connection for making no progress.
+     */
+    @Test
+    public void testServerSendsPostHandshakeMessageAfterWrapsNeedingTasks() throws Exception {
+        Args args = new Args("TLSv1.3", false);
+        AtomicInteger wrapsNeedingTask = new AtomicInteger();
+        AtomicBoolean hasTask = new AtomicBoolean();
+        UnaryOperator<SSLEngine> serverEngineWrapper = sslEngine -> {
+            Answer<Object> delegate = AdditionalAnswers.delegatesTo(sslEngine);
+            return mock(SSLEngine.class, invocation -> {
+                String method = invocation.getMethod().getName();
+                if (method.equals("wrap") && invocation.getArguments().length == 2 &&
+                        !((ByteBuffer) invocation.getArgument(0)).hasRemaining() && wrapsNeedingTask.get() > 0) {
+                    wrapsNeedingTask.decrementAndGet();
+                    hasTask.set(true);
+                    return new SSLEngineResult(SSLEngineResult.Status.OK, SSLEngineResult.HandshakeStatus.NEED_TASK, 0, 0);
+                }
+                if (method.equals("getDelegatedTask") && hasTask.getAndSet(false)) {
+                    return (Runnable) () -> { };
+                }
+                return delegate.answer(invocation);
+            });
+        };
+        try (RawTlsConnection connection = new RawTlsConnection(builder -> builder.configure(args.sslServerConfigs),
+                args.sslClientConfigs, serverEngineWrapper)) {
+            wrapsNeedingTask.set(2);
             long serverBytesWrittenBefore = connection.serverBytesWritten.get();
             writeKeyUpdatesAndMessage(connection, 1);
             assertNull(connection.pollServer(1));
-            assertFalse(needTask.get(), "Server did not wrap the KeyUpdate response");
+            assertEquals(0, wrapsNeedingTask.get(), "Server did not wrap the KeyUpdate response");
             assertTrue(connection.serverBytesWritten.get() > serverBytesWrittenBefore);
             assertFalse(connection.serverTransportLayer.get().hasPendingWrites());
         }

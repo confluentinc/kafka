@@ -727,12 +727,8 @@ public class SslTransportLayer implements TransportLayer {
      */
     private void writePostHandshakeMessages(boolean replyToPeer) throws IOException {
         handshakeStatus = HandshakeStatus.NEED_WRAP;
-        // A wrap may produce nothing if the engine must run a task first, but not twice in a row.
-        boolean lastWrapProducedNothing = false;
+        boolean lastWrapMadeNoProgress = false;
         while (handshakeStatus == HandshakeStatus.NEED_WRAP) {
-            if (netWriteBuffer.shouldSendHeld()) {
-                flushNetWriteBuffer();
-            }
             SSLEngineResult result = netWriteBuffer.wrapPostHandshakeMessage(sslEngine, replyToPeer);
             if (result.getStatus() == Status.CLOSED) {
                 throw new EOFException();
@@ -745,14 +741,22 @@ public class SslTransportLayer implements TransportLayer {
                 throw new IllegalStateException("Unexpected status " + result.getStatus() + " wrapping TLS post-handshake message");
             }
             boolean producedNothing = result.bytesProduced() == 0;
-            if (producedNothing && lastWrapProducedNothing) {
+            handshakeStatus = result.getHandshakeStatus();
+            boolean ranTask = false;
+            if (handshakeStatus == HandshakeStatus.NEED_TASK) {
+                for (Runnable task = delegatedTask(); task != null; task = delegatedTask()) {
+                    task.run();
+                    ranTask = true;
+                }
+                handshakeStatus = sslEngine.getHandshakeStatus();
+            }
+            // Each wrap must produce a message or leave a task to run, otherwise wrapping again would loop forever.
+            // One wrap that does neither is allowed, but not two in a row.
+            boolean madeNoProgress = producedNothing && !ranTask;
+            if (madeNoProgress && lastWrapMadeNoProgress) {
                 throw new IllegalStateException("No progress wrapping TLS post-handshake message");
             }
-            lastWrapProducedNothing = producedNothing;
-            handshakeStatus = result.getHandshakeStatus();
-            if (handshakeStatus == HandshakeStatus.NEED_TASK) {
-                handshakeStatus = runDelegatedTasks();
-            }
+            lastWrapMadeNoProgress = madeNoProgress;
         }
     }
 
@@ -855,7 +859,10 @@ public class SslTransportLayer implements TransportLayer {
                 written += wrapResult.bytesConsumed();
             } else if (wrapResult.getStatus() == Status.BUFFER_OVERFLOW) {
                 // BUFFER_OVERFLOW means that the last `wrap` call had no effect, so we expand the buffer and try again
-                netWriteBuffer.growForRecord();
+                if (!netWriteBuffer.growForRecord()) {
+                    // A packet was free, yet the engine wanted more, so retrying would overflow again.
+                    throw new SSLException("SSL engine needs more than its packet buffer size to wrap a TLS record");
+                }
             } else if (wrapResult.getStatus() == Status.BUFFER_UNDERFLOW) {
                 throw new IllegalStateException("SSL BUFFER_UNDERFLOW during write");
             } else if (wrapResult.getStatus() == Status.CLOSED) {
@@ -1105,23 +1112,23 @@ public class SslTransportLayer implements TransportLayer {
         try {
             log.trace("handshakeWrapAfterFailure status {} doWrite {}", handshakeStatus, doWrite);
             while (handshakeStatus == HandshakeStatus.NEED_WRAP && (!doWrite || flushNetWriteBuffer())) {
-                if (!doWrite)
-                    clearWriteBuffer();
-                handshakeWrap(doWrite);
+                if (!doWrite) {
+                    netWriteBuffer.discard();
+                }
+                SSLEngineResult result = handshakeWrap(doWrite);
+                // The packet size may have grown during the handshake. Without a bigger buffer, every retry would overflow.
+                if (result.getStatus() == Status.BUFFER_OVERFLOW && !netWriteBuffer.growForRecord()) {
+                    break;
+                }
             }
         } catch (Exception e) {
             log.debug("Failed to wrap and flush all bytes before closing channel", e);
-            clearWriteBuffer();
+            netWriteBuffer.discard();
         }
-        if (!doWrite)
-            clearWriteBuffer();
+        if (!doWrite) {
+            netWriteBuffer.discard();
+        }
         return !netWriteBuffer.hasRemaining();
-    }
-
-    private void clearWriteBuffer() {
-        if (netWriteBuffer.hasRemaining())
-            log.debug("Discarding write buffer {} since peer has disconnected", netWriteBuffer);
-        netWriteBuffer.discard();
     }
 
     @Override
