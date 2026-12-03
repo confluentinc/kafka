@@ -273,7 +273,6 @@ public abstract class SslFactoryTest {
 
         Map<String, Object> newSslConfig = new HashMap<>(sslConfig);
         newSslConfig.put(BrokerSecurityConfigs.SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG, 100 * 1024);
-        newSslConfig.put(BrokerSecurityConfigs.SSL_HELD_POST_HANDSHAKE_MESSAGES_MAX_READ_BYTES_CONFIG, 7L);
         sslFactory.validateReconfiguration(newSslConfig);
         sslFactory.reconfigure(newSslConfig);
         assertSame(sslEngineFactory, sslFactory.sslEngineFactory(), "SslEngineFactory recreated unnecessarily");

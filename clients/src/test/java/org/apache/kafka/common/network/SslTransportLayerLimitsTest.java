@@ -31,24 +31,19 @@ class SslTransportLayerLimitsTest {
     void testDefaults() {
         SslTransportLayer.Limits limits = SslTransportLayer.Limits.fromConfigs(ConnectionMode.SERVER, Map.of());
         assertEquals(BrokerSecurityConfigs.DEFAULT_SSL_MAX_NET_WRITE_BUFFER_BYTES, limits.maxNetWriteBufferBytes);
-        assertEquals(BrokerSecurityConfigs.DEFAULT_SSL_HELD_POST_HANDSHAKE_MESSAGES_MAX_READ_BYTES,
-            limits.heldMessagesMaxReadBytes);
     }
 
     @Test
     void testConfiguredLimits() {
         SslTransportLayer.Limits limits = SslTransportLayer.Limits.fromConfigs(ConnectionMode.SERVER, Map.of(
-            BrokerSecurityConfigs.SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG, BrokerSecurityConfigs.MIN_SSL_MAX_NET_WRITE_BUFFER_BYTES,
-            BrokerSecurityConfigs.SSL_HELD_POST_HANDSHAKE_MESSAGES_MAX_READ_BYTES_CONFIG, 0L));
+            BrokerSecurityConfigs.SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG, BrokerSecurityConfigs.MIN_SSL_MAX_NET_WRITE_BUFFER_BYTES));
         assertEquals(BrokerSecurityConfigs.MIN_SSL_MAX_NET_WRITE_BUFFER_BYTES, limits.maxNetWriteBufferBytes);
-        assertEquals(0L, limits.heldMessagesMaxReadBytes);
     }
 
     @Test
     void testClientsUseDefaults() {
         // Clients don't define the configs, so they ignore values set there, which are unparsed.
         assertSame(SslTransportLayer.Limits.DEFAULT, SslTransportLayer.Limits.fromConfigs(ConnectionMode.CLIENT, Map.of(
-            BrokerSecurityConfigs.SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG, "abc",
-            BrokerSecurityConfigs.SSL_HELD_POST_HANDSHAKE_MESSAGES_MAX_READ_BYTES_CONFIG, "abc")));
+            BrokerSecurityConfigs.SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG, "abc")));
     }
 }

@@ -148,10 +148,8 @@ public class BrokerSecurityConfigs {
     public static final String SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG = "ssl.max.net.write.buffer.bytes";
     public static final String SSL_MAX_NET_WRITE_BUFFER_BYTES_DOC = "Maximum size of a connection's TLS network write buffer. "
         + "It holds a TLS record of output, and grows only for unsent TLS post-handshake messages, such as KeyUpdates, "
-        + "which the JDK wraps in 43 bytes each. Those TLS post-handshake messages caused by records with data wait "
-        + "until the next write, until ssl.held.post.handshake.messages.max.read.bytes has since been read, "
-        + "or until a read ends with 16 of them unsent. Those caused by records without data are sent together once the read ends, "
-        + "if the socket takes them. The engine needs room for a whole TLS record, about 16KB, to wrap each message, "
+        + "which the JDK wraps in 43 bytes each. Those a read produces are sent together once the read ends, if the "
+        + "socket takes them. The engine needs room for a whole TLS record, about 16KB, to wrap each message, "
         + "so the buffer may grow to two TLS records, and sends what it holds rather than grow past that. "
         + "It grows further only while the socket does not take the bytes, and the connection closes rather than "
         + "grow it past this. It shrinks back to one TLS record at the end of a read, once the bytes are sent. "
@@ -160,27 +158,12 @@ public class BrokerSecurityConfigs {
     public static final int DEFAULT_SSL_MAX_NET_WRITE_BUFFER_BYTES = 128 * 1024;
     public static final int MAX_SSL_MAX_NET_WRITE_BUFFER_BYTES = 1024 * 1024;
 
-    public static final String SSL_HELD_POST_HANDSHAKE_MESSAGES_MAX_READ_BYTES_CONFIG = "ssl.held.post.handshake.messages.max.read.bytes";
-    public static final String SSL_HELD_POST_HANDSHAKE_MESSAGES_MAX_READ_BYTES_DOC = "Maximum bytes of data read while TLS post-handshake messages "
-        + "caused by records with data, such as the KeyUpdates the engine starts once its key has been used enough, "
-        + "wait for the next write. They are sent once this many bytes of data have been read since the first of them "
-        + "was held. They are held and sent in batches to reduce the chance of failing the connection to a peer "
-        + "such as librdkafka with OpenSSL. OpenSSL has a bug that incorrectly mixes the sending of a KeyUpdate "
-        + "with a pending partial data write. "
-        + "Those caused by records without data, such as replies to the peer's KeyUpdates, are not held. "
-        + "0 sends them right away, and Long.MAX_VALUE turns this limit off, so a peer that is never written to "
-        + "may not receive them. Bytes of any of them that the socket does not take wait for the next write, "
-        + "or for a read that sends them, which is harmless since the peer does not wait for them. "
-        + "Clients always use the default. Applies to new connections.";
-    public static final long DEFAULT_SSL_HELD_POST_HANDSHAKE_MESSAGES_MAX_READ_BYTES = 10L * 1024 * 1024 * 1024;
-
     /**
      * SSL configs read by SslTransportLayer rather than the SSL engine factory. Channel builders reconfigure them
      * without rebuilding the factory, and they can be updated per broker, at the default cluster level, or per listener.
      */
     public static final Set<String> SSL_TRANSPORT_LAYER_RECONFIGURABLE_CONFIGS = Set.of(
-            SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG,
-            SSL_HELD_POST_HANDSHAKE_MESSAGES_MAX_READ_BYTES_CONFIG);
+            SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG);
 
     public static final ConfigDef CONFIG_DEF =  new ConfigDef()
             // General Security Configuration
@@ -214,7 +197,6 @@ public class BrokerSecurityConfigs {
             .define(SslConfigs.SSL_CIPHER_SUITES_CONFIG, LIST, List.of(), ConfigDef.ValidList.anyNonDuplicateValues(true, false), MEDIUM, SslConfigs.SSL_CIPHER_SUITES_DOC)
             .define(SslConfigs.SSL_ENGINE_FACTORY_CLASS_CONFIG, CLASS, null, LOW, SslConfigs.SSL_ENGINE_FACTORY_CLASS_DOC)
             .define(BrokerSecurityConfigs.SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG, INT, BrokerSecurityConfigs.DEFAULT_SSL_MAX_NET_WRITE_BUFFER_BYTES, ConfigDef.Range.between(BrokerSecurityConfigs.MIN_SSL_MAX_NET_WRITE_BUFFER_BYTES, BrokerSecurityConfigs.MAX_SSL_MAX_NET_WRITE_BUFFER_BYTES), LOW, BrokerSecurityConfigs.SSL_MAX_NET_WRITE_BUFFER_BYTES_DOC)
-            .define(BrokerSecurityConfigs.SSL_HELD_POST_HANDSHAKE_MESSAGES_MAX_READ_BYTES_CONFIG, LONG, BrokerSecurityConfigs.DEFAULT_SSL_HELD_POST_HANDSHAKE_MESSAGES_MAX_READ_BYTES, ConfigDef.Range.atLeast(0), LOW, BrokerSecurityConfigs.SSL_HELD_POST_HANDSHAKE_MESSAGES_MAX_READ_BYTES_DOC)
 
             // Sasl Configuration
             .define(BrokerSecurityConfigs.SASL_MECHANISM_INTER_BROKER_PROTOCOL_CONFIG, STRING, SaslConfigs.DEFAULT_SASL_MECHANISM, MEDIUM, BrokerSecurityConfigs.SASL_MECHANISM_INTER_BROKER_PROTOCOL_DOC)

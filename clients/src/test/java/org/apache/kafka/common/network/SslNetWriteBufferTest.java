@@ -49,14 +49,10 @@ public class SslNetWriteBufferTest {
     private static final int MAX_CAPACITY = 8 * PACKET;
 
     private final AtomicInteger packetSize = new AtomicInteger(PACKET);
-    private final SslNetWriteBuffer buffer = newBuffer(Long.MAX_VALUE);
+    private final SslNetWriteBuffer buffer = new SslNetWriteBuffer(packetSize::get,
+        new SslTransportLayer.Limits(MAX_CAPACITY), new LogContext().logger(SslNetWriteBufferTest.class));
     private final Socket socket = new Socket();
     private final SSLEngine engine = mock(SSLEngine.class);
-
-    private SslNetWriteBuffer newBuffer(long heldMessagesMaxReadBytes) {
-        return new SslNetWriteBuffer(packetSize::get, new SslTransportLayer.Limits(MAX_CAPACITY, heldMessagesMaxReadBytes),
-            new LogContext().logger(SslNetWriteBufferTest.class));
-    }
 
     /**
      * A socket that takes at most {@link #accept} bytes, and counts its writes.
@@ -114,8 +110,8 @@ public class SslNetWriteBufferTest {
      * Wraps a message the way SslTransportLayer does: on BUFFER_OVERFLOW sends a full batch, grows the buffer if there is
      * still no room, and retries.
      */
-    private void wrapMessage(SslNetWriteBuffer buffer, boolean replyToPeer) throws IOException {
-        while (buffer.wrapPostHandshakeMessage(engine, replyToPeer).getStatus() == Status.BUFFER_OVERFLOW) {
+    private void wrapMessage(SslNetWriteBuffer buffer) throws IOException {
+        while (buffer.wrapPostHandshakeMessage(engine).getStatus() == Status.BUFFER_OVERFLOW) {
             int unsentBefore = buffer.remaining();
             if (buffer.isBatchFull()) {
                 buffer.writeTo(socket);
@@ -161,41 +157,16 @@ public class SslNetWriteBufferTest {
     }
 
     @Test
-    public void testEngineStartedMessagesAreSentOnceMaxAreHeld() throws IOException {
-        for (int i = 0; i < SslTransportLayer.Limits.MAX_HELD_MESSAGES - 1; i++) {
-            wrapMessage(buffer, false);
-        }
-        assertFalse(buffer.shouldSendAfterRead());
-        wrapMessage(buffer, false);
-        assertTrue(buffer.shouldSendAfterRead());
-        assertEquals(0, socket.writes);
+    public void testMessagesAreSentAfterTheRead() throws IOException {
+        wrapRecord(100);
+        assertFalse(buffer.shouldSendAfterRead(), "A record is sent by the write that wrapped it");
         assertTrue(buffer.writeTo(socket));
-        assertFalse(buffer.shouldSendAfterRead(), "Sending resets the held messages");
-    }
-
-    @Test
-    public void testEngineStartedMessagesAreSentAfterMaxReadBytes() throws IOException {
-        SslNetWriteBuffer buffer = newBuffer(1000);
-        buffer.dataRead(5000);
-        wrapMessage(buffer, false);
-        assertFalse(buffer.shouldSendAfterRead(), "Data read before a message was held doesn't count");
-        buffer.dataRead(999);
-        assertFalse(buffer.shouldSendAfterRead());
-        buffer.dataRead(1);
+        wrapMessage(buffer);
         assertTrue(buffer.shouldSendAfterRead());
-    }
-
-    @Test
-    public void testPeerRepliesAreSentAfterTheRead() throws IOException {
-        // More than the KeyUpdates the engine started that are held, but fewer than a batch.
-        int messages = SslTransportLayer.Limits.MAX_HELD_MESSAGES + 4;
-        assertTrue(messages < BATCH_MESSAGES);
-        for (int i = 0; i < messages; i++) {
-            wrapMessage(buffer, true);
-        }
-        assertEquals(0, socket.writes);
-        assertTrue(buffer.shouldSendAfterRead());
+        wrapMessage(buffer);
+        assertEquals(1, socket.writes, "Fewer than a batch are not sent while the read wraps them");
         assertTrue(buffer.writeTo(socket));
+        assertEquals(100 + 2 * MESSAGE, socket.bytes);
         assertFalse(buffer.shouldSendAfterRead());
     }
 
@@ -203,7 +174,7 @@ public class SslNetWriteBufferTest {
     public void testMessagesAreSentInBatches() throws IOException {
         int messages = 5 * BATCH_MESSAGES + 7;
         for (int i = 0; i < messages; i++) {
-            wrapMessage(buffer, true);
+            wrapMessage(buffer);
             assertTrue(buffer.capacity() <= 2 * PACKET, "Grew past one batch");
         }
         assertEquals(5, socket.writes);
@@ -222,9 +193,9 @@ public class SslNetWriteBufferTest {
         // As many as fit in the max capacity along with a free packet.
         int messages = (MAX_CAPACITY - PACKET) / MESSAGE + 1;
         for (int i = 0; i < messages; i++) {
-            wrapMessage(buffer, true);
+            wrapMessage(buffer);
         }
-        SSLException e = assertThrows(SSLException.class, () -> wrapMessage(buffer, true));
+        SSLException e = assertThrows(SSLException.class, () -> wrapMessage(buffer));
         assertEquals(SslTransportLayer.UNSENT_POST_HANDSHAKE_MESSAGES_MESSAGE, e.getMessage());
         assertEquals(MAX_CAPACITY, buffer.capacity());
         assertEquals(messages * MESSAGE, buffer.remaining(), "The unsent bytes are kept in read mode");
@@ -244,7 +215,7 @@ public class SslNetWriteBufferTest {
         // One more than fit along with a free packet in the max capacity.
         int messages = (MAX_CAPACITY - 5 * PACKET) / MESSAGE + 2;
         for (int i = 0; i < messages; i++) {
-            wrapMessage(buffer, true);
+            wrapMessage(buffer);
         }
         assertEquals(1, socket.writes, "Sent once the buffer could not grow");
         assertEquals((messages - 1) * MESSAGE, socket.bytes);
@@ -256,10 +227,8 @@ public class SslNetWriteBufferTest {
     @Test
     public void testDiscardDropsEverything() throws IOException {
         socket.accept = 0;
-        for (int i = 0; i < SslTransportLayer.Limits.MAX_HELD_MESSAGES; i++) {
-            wrapMessage(buffer, false);
-        }
-        wrapMessage(buffer, true);
+        wrapMessage(buffer);
+        wrapMessage(buffer);
         buffer.discard();
         assertFalse(buffer.hasRemaining());
         assertFalse(buffer.shouldSendAfterRead());

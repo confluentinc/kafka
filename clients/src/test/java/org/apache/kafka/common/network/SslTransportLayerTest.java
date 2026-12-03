@@ -131,7 +131,6 @@ public class SslTransportLayerTest {
     private static final int MAX_UNSENT_KEY_UPDATES = (MAX_NET_WRITE_BUFFER_BYTES - PACKET_BUFFER_SIZE) / KEY_UPDATE_RECORD_BYTES + 1;
     // The data in each record wrapMessage writes
     private static final int MESSAGE_BYTES = 14;
-    private static final long HELD_POST_HANDSHAKE_MESSAGES_MAX_READ_BYTES = 10 * MESSAGE_BYTES;
     // The size of SslTransportLayer's file channel buffer
     private static final int TRANSFER_SIZE = 32 * 1024;
     private static final Time TIME = Time.SYSTEM;
@@ -2648,80 +2647,20 @@ public class SslTransportLayerTest {
     }
 
     /**
-     * Tests that a server wraps the TLSv1.3 KeyUpdates its SSL engine starts while reading records with data, as the
-     * JDK does past {@code jdk.tls.keyLimits}, while it has no data of its own to send, such as for a producer using
-     * acks=0, and sends them once {@link SslTransportLayer.Limits#MAX_HELD_MESSAGES} are held, but not
-     * before, since OpenSSL peers, such as librdkafka, fail on a KeyUpdate requesting an update that arrives while one
-     * of their writes is pending.
+     * Tests that a server sends the TLSv1.3 KeyUpdate its SSL engine starts while reading a record with data, as the
+     * JDK does past {@code jdk.tls.keyLimits}, at the end of the read, while it has no data of its own to send, such as
+     * for a producer using acks=0. With {@code startOnce} the engine starts only that KeyUpdate, as the JDK does once
+     * fixed; otherwise it starts one for every record, as it does before JDK-8329548 was fixed.
      */
-    @Test
-    public void testServerSendsKeyUpdatesStartedOnReadWithoutDataToSend() throws Exception {
-        int maxHeld = SslTransportLayer.Limits.MAX_HELD_MESSAGES;
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testServerSendsKeyUpdatesStartedOnReadWithoutDataToSend(boolean startOnce) throws Exception {
         AtomicReference<SSLEngineResult.HandshakeStatus> serverHandshakeStatus = new AtomicReference<>();
         AtomicBoolean serverHasPendingWrites = new AtomicBoolean();
         AtomicLong serverBytesWritten = new AtomicLong();
-        assertNull(sendRecordsStartingKeyUpdates(false, false, Long.MAX_VALUE, serverHandshakeStatus,
-            serverHasPendingWrites, serverBytesWritten, maxHeld - 1));
+        assertNull(sendRecordsStartingKeyUpdates(false, startOnce, serverHandshakeStatus, serverHasPendingWrites,
+            serverBytesWritten, 1));
         assertEquals(SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING, serverHandshakeStatus.get());
-        assertTrue(serverHasPendingWrites.get());
-        assertEquals(0, serverBytesWritten.get());
-        assertNull(sendRecordsStartingKeyUpdates(false, false, Long.MAX_VALUE, serverHandshakeStatus,
-            serverHasPendingWrites, serverBytesWritten, maxHeld));
-        assertFalse(serverHasPendingWrites.get());
-        assertTrue(serverBytesWritten.get() > 0);
-    }
-
-    /**
-     * Tests that a server sends a TLSv1.3 KeyUpdate its SSL engine starts once while reading a record with data, as the
-     * JDK does at {@code jdk.tls.keyLimits} once fixed, while it has no data of its own to send, once it reads
-     * {@code ssl.held.post.handshake.messages.max.read.bytes} of data after it, but not before.
-     */
-    @Test
-    public void testServerSendsKeyUpdateStartedOnceOnReadWithoutDataToSend() throws Exception {
-        int recordsAfter = (int) (HELD_POST_HANDSHAKE_MESSAGES_MAX_READ_BYTES / MESSAGE_BYTES);
-        AtomicBoolean serverHasPendingWrites = new AtomicBoolean();
-        AtomicLong serverBytesWritten = new AtomicLong();
-        assertNull(sendRecordsStartingKeyUpdates(false, true, new AtomicReference<>(), serverHasPendingWrites,
-            serverBytesWritten, recordsAfter));
-        assertTrue(serverHasPendingWrites.get());
-        assertEquals(0, serverBytesWritten.get());
-        assertNull(sendRecordsStartingKeyUpdates(false, true, new AtomicReference<>(), serverHasPendingWrites,
-            serverBytesWritten, 1 + recordsAfter));
-        assertFalse(serverHasPendingWrites.get());
-        assertTrue(serverBytesWritten.get() > 0);
-    }
-
-    /**
-     * Tests that a server counts the data in records that start a TLSv1.3 KeyUpdate themselves, as the JDK does for
-     * every record past {@code jdk.tls.keyLimits} until the peer updates its key, so it sends held KeyUpdates once
-     * {@code ssl.held.post.handshake.messages.max.read.bytes} of data are read after them, but not before.
-     */
-    @Test
-    public void testServerSendsKeyUpdatesStartedOnEveryRecordAfterHeldMaxReadBytes() throws Exception {
-        int recordsAfter = 3;
-        long maxReadBytes = recordsAfter * MESSAGE_BYTES;
-        assertTrue(1 + recordsAfter < SslTransportLayer.Limits.MAX_HELD_MESSAGES);
-        AtomicBoolean serverHasPendingWrites = new AtomicBoolean();
-        AtomicLong serverBytesWritten = new AtomicLong();
-        assertNull(sendRecordsStartingKeyUpdates(false, false, maxReadBytes, new AtomicReference<>(),
-            serverHasPendingWrites, serverBytesWritten, recordsAfter));
-        assertTrue(serverHasPendingWrites.get());
-        assertEquals(0, serverBytesWritten.get());
-        assertNull(sendRecordsStartingKeyUpdates(false, false, maxReadBytes, new AtomicReference<>(),
-            serverHasPendingWrites, serverBytesWritten, 1 + recordsAfter));
-        assertTrue(serverBytesWritten.get() > 0);
-    }
-
-    /**
-     * Tests that a server sends a TLSv1.3 KeyUpdate its SSL engine starts while reading a record with data right away
-     * when {@code ssl.held.post.handshake.messages.max.read.bytes} is 0.
-     */
-    @Test
-    public void testServerSendsKeyUpdateStartedOnReadRightAwayWithZeroHeldMaxReadBytes() throws Exception {
-        AtomicBoolean serverHasPendingWrites = new AtomicBoolean();
-        AtomicLong serverBytesWritten = new AtomicLong();
-        assertNull(sendRecordsStartingKeyUpdates(false, true, 0, new AtomicReference<>(),
-            serverHasPendingWrites, serverBytesWritten, 1));
         assertFalse(serverHasPendingWrites.get());
         assertTrue(serverBytesWritten.get() > 0);
     }
@@ -2880,8 +2819,9 @@ public class SslTransportLayerTest {
 
     /**
      * Tests that a server sends the TLSv1.3 KeyUpdates its SSL engine starts while reading records with data, as the
-     * JDK does past {@code jdk.tls.keyLimits} until the peer updates its key, once a few are held, so that a peer that
-     * reads them, updates its key, and fails a connection after 32 KeyUpdates in a row, as BoringSSL does, keeps it.
+     * JDK does past {@code jdk.tls.keyLimits} until the peer updates its key, at the end of each read, so that a peer
+     * that reads them, updates its key, and fails a connection after 32 KeyUpdates in a row, as BoringSSL does, keeps
+     * it.
      */
     @Test
     public void testServerSendsFewKeyUpdatesStartedOnReadInARow() throws Exception {
@@ -2910,7 +2850,7 @@ public class SslTransportLayerTest {
             // The peer sends records one at a time, reading what the server sends after each, until it receives
             // KeyUpdates and updates its key, which stops the server's engine from starting more.
             while (startKeyUpdates.get()) {
-                assertTrue(records < boringSslMaxKeyUpdates, "Server held the KeyUpdates it started");
+                assertTrue(records < boringSslMaxKeyUpdates, "Server did not send the KeyUpdates it started");
                 ByteBuffer out = ByteBuffer.allocate(packetBufferSize);
                 wrapMessage(engine, MESSAGE_BYTES - 4, out);
                 out.flip();
@@ -2932,7 +2872,7 @@ public class SslTransportLayerTest {
                 }
                 in.compact();
             }
-            assertEquals(SslTransportLayer.Limits.MAX_HELD_MESSAGES, records);
+            assertEquals(1, records, "Server did not send the KeyUpdate it started after the first record");
             assertTrue(keyUpdatesInARow > 0 && keyUpdatesInARow <= boringSslMaxKeyUpdates,
                 "Peer received " + keyUpdatesInARow + " KeyUpdates in a row");
         }
@@ -2948,11 +2888,9 @@ public class SslTransportLayerTest {
                 BrokerSecurityConfigs.SSL_TRANSPORT_LAYER_RECONFIGURABLE_CONFIGS));
             Map<String, Object> newConfigs = new HashMap<>(args.sslServerConfigs);
             newConfigs.put(BrokerSecurityConfigs.SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG, 200 * 1024);
-            newConfigs.put(BrokerSecurityConfigs.SSL_HELD_POST_HANDSHAKE_MESSAGES_MAX_READ_BYTES_CONFIG, 5L);
             channelBuilder.validateReconfiguration(newConfigs);
             channelBuilder.reconfigure(newConfigs);
             assertEquals(200 * 1024, channelBuilder.limits.maxNetWriteBufferBytes);
-            assertEquals(5L, channelBuilder.limits.heldMessagesMaxReadBytes);
         }
     }
 
@@ -3069,25 +3007,11 @@ public class SslTransportLayerTest {
     }
 
     /**
-     * Like the method below, with the server holding post-handshake messages for up to
-     * {@link #HELD_POST_HANDSHAKE_MESSAGES_MAX_READ_BYTES} of data read.
-     */
-    private static Exception sendRecordsStartingKeyUpdates(boolean blockServerWrites, boolean startOnce,
-                                                           AtomicReference<SSLEngineResult.HandshakeStatus> serverHandshakeStatus,
-                                                           AtomicBoolean serverHasPendingWrites,
-                                                           AtomicLong serverBytesWritten,
-                                                           int records) throws Exception {
-        return sendRecordsStartingKeyUpdates(blockServerWrites, startOnce, HELD_POST_HANDSHAKE_MESSAGES_MAX_READ_BYTES,
-            serverHandshakeStatus, serverHasPendingWrites, serverBytesWritten, records);
-    }
-
-    /**
      * Connects a client to a server over TLSv1.3 whose SSL engine starts a KeyUpdate requesting an update for each
      * record with data it unwraps, as the JDK does past {@code jdk.tls.keyLimits} until the peer updates its key, or
      * only for the first if {@code startOnce} is set. Then bypasses the client's transport layer, which is not polled
      * again, to send {@code records} messages, each in its own record, and polls the server until it receives the
-     * messages. The server holds post-handshake messages for up to {@code heldPostHandshakeMessagesMaxReadBytes} of data
-     * read. If {@code blockServerWrites} is set, the server cannot write to the socket. Sets
+     * messages. If {@code blockServerWrites} is set, the server cannot write to the socket. Sets
      * {@code serverHandshakeStatus} to the server engine's status, {@code serverBytesWritten} to the bytes the server
      * wrote to the socket while receiving the messages and {@code serverHasPendingWrites} to whether the server has
      * output unsent once it receives the messages, if it did not close the connection.
@@ -3095,15 +3019,12 @@ public class SslTransportLayerTest {
      * @return the exception the server closed the connection with, or null if it did not close it
      */
     private static Exception sendRecordsStartingKeyUpdates(boolean blockServerWrites, boolean startOnce,
-                                                           long heldPostHandshakeMessagesMaxReadBytes,
                                                            AtomicReference<SSLEngineResult.HandshakeStatus> serverHandshakeStatus,
                                                            AtomicBoolean serverHasPendingWrites,
                                                            AtomicLong serverBytesWritten,
                                                            int records) throws Exception {
         Args args = new Args("TLSv1.3", false);
         args.sslServerConfigs.put(BrokerSecurityConfigs.SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG, MAX_NET_WRITE_BUFFER_BYTES);
-        args.sslServerConfigs.put(BrokerSecurityConfigs.SSL_HELD_POST_HANDSHAKE_MESSAGES_MAX_READ_BYTES_CONFIG,
-            heldPostHandshakeMessagesMaxReadBytes);
         AtomicBoolean startKeyUpdates = new AtomicBoolean();
         UnaryOperator<SSLEngine> serverEngineWrapper = sslEngine -> wrapUnwrap(sslEngine, (src, dst) -> {
             SSLEngineResult result = sslEngine.unwrap(src, dst);

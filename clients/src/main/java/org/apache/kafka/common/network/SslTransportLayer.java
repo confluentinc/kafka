@@ -99,23 +99,16 @@ public class SslTransportLayer implements TransportLayer {
     private final Limits limits;
 
     /**
-     * Limits on netWriteBuffer's size and on holding post-handshake messages, from
+     * Limits on netWriteBuffer's size, from
      * {@link BrokerSecurityConfigs#SSL_TRANSPORT_LAYER_RECONFIGURABLE_CONFIGS}.
      */
     public static final class Limits {
-        // Half the 32 KeyUpdates in a row BoringSSL accepts, leaving room for those sent before the peer updates its keys.
-        static final int MAX_HELD_MESSAGES = 16;
-
-        static final Limits DEFAULT = new Limits(
-            BrokerSecurityConfigs.DEFAULT_SSL_MAX_NET_WRITE_BUFFER_BYTES,
-            BrokerSecurityConfigs.DEFAULT_SSL_HELD_POST_HANDSHAKE_MESSAGES_MAX_READ_BYTES);
+        static final Limits DEFAULT = new Limits(BrokerSecurityConfigs.DEFAULT_SSL_MAX_NET_WRITE_BUFFER_BYTES);
 
         final int maxNetWriteBufferBytes;
-        final long heldMessagesMaxReadBytes;
 
-        Limits(int maxNetWriteBufferBytes, long heldMessagesMaxReadBytes) {
+        Limits(int maxNetWriteBufferBytes) {
             this.maxNetWriteBufferBytes = maxNetWriteBufferBytes;
-            this.heldMessagesMaxReadBytes = heldMessagesMaxReadBytes;
         }
 
         /**
@@ -127,10 +120,7 @@ public class SslTransportLayer implements TransportLayer {
                 return DEFAULT;
             }
             Integer maxNetWriteBufferBytes = (Integer) configs.get(BrokerSecurityConfigs.SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG);
-            Long heldMessagesMaxReadBytes = (Long) configs.get(BrokerSecurityConfigs.SSL_HELD_POST_HANDSHAKE_MESSAGES_MAX_READ_BYTES_CONFIG);
-            return new Limits(
-                maxNetWriteBufferBytes != null ? maxNetWriteBufferBytes : DEFAULT.maxNetWriteBufferBytes,
-                heldMessagesMaxReadBytes != null ? heldMessagesMaxReadBytes : DEFAULT.heldMessagesMaxReadBytes);
+            return new Limits(maxNetWriteBufferBytes != null ? maxNetWriteBufferBytes : DEFAULT.maxNetWriteBufferBytes);
         }
     }
 
@@ -654,14 +644,8 @@ public class SslTransportLayer implements TransportLayer {
 
                 if (unwrapResult.getStatus() == Status.OK) {
                     read += readFromAppBuffer(dst);
-                    boolean hasData = unwrapResult.bytesProduced() > 0;
-                    if (hasData) {
-                        netWriteBuffer.dataRead(unwrapResult.bytesProduced());
-                    }
-                    // A record without data is the peer's post-handshake message, such as a KeyUpdate, that the engine
-                    // replies to. A record with data makes the engine start a KeyUpdate once its key has been used enough.
                     if (unwrapResult.getHandshakeStatus() == HandshakeStatus.NEED_WRAP) {
-                        writePostHandshakeMessages(!hasData);
+                        writePostHandshakeMessages();
                     }
                 } else if (unwrapResult.getStatus() == Status.BUFFER_OVERFLOW) {
                     if (appReadBuffer.position() > 0) {
@@ -721,15 +705,12 @@ public class SslTransportLayer implements TransportLayer {
      * Wraps the TLSv1.3 post-handshake messages the engine produces while reading, such as KeyUpdate responses, into
      * netWriteBuffer after its unsent bytes. Otherwise the engine would keep them all until the next write.
      * {@link SslNetWriteBuffer} decides when they are sent.
-     *
-     * @param replyToPeer whether they reply to the peer's post-handshake message, such as its KeyUpdate, rather than
-     *                    being KeyUpdates the engine started on its own
      */
-    private void writePostHandshakeMessages(boolean replyToPeer) throws IOException {
+    private void writePostHandshakeMessages() throws IOException {
         handshakeStatus = HandshakeStatus.NEED_WRAP;
         boolean lastWrapMadeNoProgress = false;
         while (handshakeStatus == HandshakeStatus.NEED_WRAP) {
-            SSLEngineResult result = netWriteBuffer.wrapPostHandshakeMessage(sslEngine, replyToPeer);
+            SSLEngineResult result = netWriteBuffer.wrapPostHandshakeMessage(sslEngine);
             if (result.getStatus() == Status.CLOSED) {
                 throw new EOFException();
             }
