@@ -2695,29 +2695,27 @@ public class SslTransportLayerTest {
 
     /**
      * Tests that a server closes the connection instead of looping when its SSL engine wraps a post-handshake message
-     * without producing anything while still needing to wrap.
+     * without producing anything while still needing to wrap, on the first such wrap.
      */
     @Test
     public void testServerClosesConnectionOnPostHandshakeWrapWithoutProgress() throws Exception {
         Args args = new Args("TLSv1.3", false);
-        AtomicBoolean stallWraps = new AtomicBoolean();
-        AtomicInteger stalledWraps = new AtomicInteger();
+        AtomicBoolean stallWrap = new AtomicBoolean();
         UnaryOperator<SSLEngine> serverEngineWrapper = sslEngine -> {
             Answer<Object> delegate = AdditionalAnswers.delegatesTo(sslEngine);
             return mock(SSLEngine.class, invocation -> {
-                if (!stallWraps.get() || !invocation.getMethod().getName().equals("wrap") ||
+                if (!stallWrap.get() || !invocation.getMethod().getName().equals("wrap") ||
                         invocation.getArguments().length != 2 || ((ByteBuffer) invocation.getArgument(0)).hasRemaining()) {
                     return delegate.answer(invocation);
                 }
-                if (stalledWraps.incrementAndGet() > 100) {
-                    throw new AssertionError("Server kept wrapping without progress");
-                }
+                // Only one wrap makes no progress, so a server that wrapped again would send the message.
+                stallWrap.set(false);
                 return new SSLEngineResult(SSLEngineResult.Status.OK, SSLEngineResult.HandshakeStatus.NEED_WRAP, 0, 0);
             });
         };
         try (RawTlsConnection connection = new RawTlsConnection(builder -> builder.configure(args.sslServerConfigs),
                 args.sslClientConfigs, serverEngineWrapper)) {
-            stallWraps.set(true);
+            stallWrap.set(true);
             writeKeyUpdatesAndMessage(connection, 1);
             Exception closeCause = assertInstanceOf(IllegalStateException.class, connection.pollServer(1));
             assertEquals("No progress wrapping TLS post-handshake message", closeCause.getMessage());
@@ -2750,6 +2748,36 @@ public class SslTransportLayerTest {
             assertEquals("SSL engine needs more than its packet buffer size to wrap a TLS post-handshake message",
                 closeCause.getMessage());
         }
+    }
+
+    /**
+     * Tests that a handshake fails when its SSL engine finds no room in netWriteBuffer to wrap a handshake message even
+     * with a packet free, rather than retrying the wrap on every poll forever.
+     */
+    @Test
+    public void testHandshakeFailsOnWrapBufferOverflowWithAPacketFree() throws Exception {
+        Args args = new Args("TLSv1.3", false);
+        server = createEchoServer(args, SecurityProtocol.SSL);
+        TestSslChannelBuilder channelBuilder = new TestSslChannelBuilder(ConnectionMode.CLIENT) {
+            @Override
+            protected TestSslTransportLayer newTransportLayer(String id, SelectionKey key, SSLEngine sslEngine) {
+                Answer<Object> delegate = AdditionalAnswers.delegatesTo(sslEngine);
+                SSLEngine overflowingEngine = mock(SSLEngine.class, invocation -> {
+                    if (invocation.getMethod().getName().equals("wrap") && invocation.getArguments().length == 2) {
+                        return new SSLEngineResult(SSLEngineResult.Status.BUFFER_OVERFLOW,
+                            SSLEngineResult.HandshakeStatus.NEED_WRAP, 0, 0);
+                    }
+                    return delegate.answer(invocation);
+                });
+                return new TestSslTransportLayer(id, key, overflowingEngine);
+            }
+        };
+        channelBuilder.configure(args.sslClientConfigs);
+        selector = new Selector(5000, new Metrics(), TIME, "MetricGroup", channelBuilder, new LogContext());
+        String node = "0";
+        selector.connect(node, new InetSocketAddress("localhost", server.port()), BUFFER_SIZE, BUFFER_SIZE);
+
+        NetworkTestUtils.waitForChannelClose(selector, node, ChannelState.State.AUTHENTICATE);
     }
 
     /**

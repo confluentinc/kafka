@@ -377,14 +377,15 @@ public class SslTransportLayer implements TransportLayer {
             case NEED_TASK:
                 log.trace("SSLHandshake NEED_TASK channelId {}, appReadBuffer pos {}, netReadBuffer pos {}, netWriteBuffer pos {}",
                           channelId, appReadBuffer.position(), netReadBuffer.position(), netWriteBuffer.position());
-                handshakeStatus = runDelegatedTasks();
+                runDelegatedTasks();
+                handshakeStatus = sslEngine.getHandshakeStatus();
                 break;
             case NEED_WRAP:
                 log.trace("SSLHandshake NEED_WRAP channelId {}, appReadBuffer pos {}, netReadBuffer pos {}, netWriteBuffer pos {}",
                           channelId, appReadBuffer.position(), netReadBuffer.position(), netWriteBuffer.position());
                 handshakeResult = handshakeWrap(write);
                 if (handshakeResult.getStatus() == Status.BUFFER_OVERFLOW) {
-                    netWriteBuffer.growForRecord();
+                    growNetWriteBufferForRecord();
                 } else if (handshakeResult.getStatus() == Status.BUFFER_UNDERFLOW) {
                     throw new IllegalStateException("Should not have received BUFFER_UNDERFLOW during handshake WRAP.");
                 } else if (handshakeResult.getStatus() == Status.CLOSED) {
@@ -459,18 +460,28 @@ public class SslTransportLayer implements TransportLayer {
     }
 
     /**
-     * Executes the SSLEngine tasks needed.
-     * @return HandshakeStatus
+     * After the engine returned BUFFER_OVERFLOW wrapping a record into the empty netWriteBuffer, grows it so the wrap
+     * can be retried.
+     *
+     * @throws SSLException if a packet was already free, so retrying would overflow again
      */
-    private HandshakeStatus runDelegatedTasks() {
-        for (;;) {
-            Runnable task = delegatedTask();
-            if (task == null) {
-                break;
-            }
-            task.run();
+    private void growNetWriteBufferForRecord() throws SSLException {
+        if (!netWriteBuffer.growForRecord()) {
+            throw new SSLException("SSL engine needs more than its packet buffer size to wrap a TLS record");
         }
-        return sslEngine.getHandshakeStatus();
+    }
+
+    /**
+     * Executes the SSLEngine tasks needed.
+     * @return whether it ran any
+     */
+    private boolean runDelegatedTasks() {
+        boolean ranTask = false;
+        for (Runnable task = delegatedTask(); task != null; task = delegatedTask()) {
+            task.run();
+            ranTask = true;
+        }
+        return ranTask;
     }
 
     /**
@@ -516,7 +527,8 @@ public class SslTransportLayer implements TransportLayer {
         handshakeStatus = result.getHandshakeStatus();
         if (result.getStatus() == SSLEngineResult.Status.OK &&
             result.getHandshakeStatus() == HandshakeStatus.NEED_TASK) {
-            handshakeStatus = runDelegatedTasks();
+            runDelegatedTasks();
+            handshakeStatus = sslEngine.getHandshakeStatus();
         }
 
         if (doWrite) {
@@ -549,7 +561,8 @@ public class SslTransportLayer implements TransportLayer {
             handshakeStatus = result.getHandshakeStatus();
             if (result.getStatus() == SSLEngineResult.Status.OK &&
                 result.getHandshakeStatus() == HandshakeStatus.NEED_TASK) {
-                handshakeStatus = runDelegatedTasks();
+                runDelegatedTasks();
+                handshakeStatus = sslEngine.getHandshakeStatus();
             }
             cont = (result.getStatus() == SSLEngineResult.Status.OK &&
                     handshakeStatus == HandshakeStatus.NEED_UNWRAP) ||
@@ -708,7 +721,6 @@ public class SslTransportLayer implements TransportLayer {
      */
     private void writePostHandshakeMessages() throws IOException {
         handshakeStatus = HandshakeStatus.NEED_WRAP;
-        boolean lastWrapMadeNoProgress = false;
         while (handshakeStatus == HandshakeStatus.NEED_WRAP) {
             SSLEngineResult result = netWriteBuffer.wrapPostHandshakeMessage(sslEngine);
             if (result.getStatus() == Status.CLOSED) {
@@ -721,23 +733,16 @@ public class SslTransportLayer implements TransportLayer {
             if (result.getStatus() != Status.OK) {
                 throw new IllegalStateException("Unexpected status " + result.getStatus() + " wrapping TLS post-handshake message");
             }
-            boolean producedNothing = result.bytesProduced() == 0;
             handshakeStatus = result.getHandshakeStatus();
             boolean ranTask = false;
             if (handshakeStatus == HandshakeStatus.NEED_TASK) {
-                for (Runnable task = delegatedTask(); task != null; task = delegatedTask()) {
-                    task.run();
-                    ranTask = true;
-                }
+                ranTask = runDelegatedTasks();
                 handshakeStatus = sslEngine.getHandshakeStatus();
             }
             // Each wrap must produce a message or leave a task to run, otherwise wrapping again would loop forever.
-            // One wrap that does neither is allowed, but not two in a row.
-            boolean madeNoProgress = producedNothing && !ranTask;
-            if (madeNoProgress && lastWrapMadeNoProgress) {
+            if (result.bytesProduced() == 0 && !ranTask) {
                 throw new IllegalStateException("No progress wrapping TLS post-handshake message");
             }
-            lastWrapMadeNoProgress = madeNoProgress;
         }
     }
 
@@ -840,10 +845,7 @@ public class SslTransportLayer implements TransportLayer {
                 written += wrapResult.bytesConsumed();
             } else if (wrapResult.getStatus() == Status.BUFFER_OVERFLOW) {
                 // BUFFER_OVERFLOW means that the last `wrap` call had no effect, so we expand the buffer and try again
-                if (!netWriteBuffer.growForRecord()) {
-                    // A packet was free, yet the engine wanted more, so retrying would overflow again.
-                    throw new SSLException("SSL engine needs more than its packet buffer size to wrap a TLS record");
-                }
+                growNetWriteBufferForRecord();
             } else if (wrapResult.getStatus() == Status.BUFFER_UNDERFLOW) {
                 throw new IllegalStateException("SSL BUFFER_UNDERFLOW during write");
             } else if (wrapResult.getStatus() == Status.CLOSED) {

@@ -53,9 +53,9 @@ final class SslNetWriteBuffer {
 
     // In read mode between calls: its position to its limit are the unsent bytes.
     private ByteBuffer buffer;
-    // The capacity one record needs: the largest packet size read from the engine. The buffer grows past it only for
-    // post-handshake messages.
-    private int recordCapacity;
+    // The largest packet size read from the engine, which is the capacity one record needs. The buffer grows past it
+    // only for post-handshake messages.
+    private int currentPacketSize;
     // Whether post-handshake messages are unsent, which are sent once the read ends.
     private boolean hasPostHandshakeMessages;
 
@@ -66,17 +66,19 @@ final class SslNetWriteBuffer {
         this.packetSize = packetSize;
         this.limits = limits;
         this.log = log;
-        this.recordCapacity = packetSize.getAsInt();
-        this.buffer = emptyBuffer(recordCapacity);
+        this.currentPacketSize = packetSize.getAsInt();
+        this.buffer = emptyBuffer(currentPacketSize);
     }
 
     /**
-     * The engine's current packet size, which only grows. Also keeps {@link #recordCapacity} up to date with it, so the
-     * buffer shrinks back to the size a record needs now.
+     * Reads the engine's packet size into {@link #currentPacketSize}, which only grows, so the buffer shrinks back to
+     * the size a record needs now.
+     *
+     * @return the current packet size
      */
-    private int currentPacketSize() {
-        recordCapacity = Math.max(recordCapacity, packetSize.getAsInt());
-        return recordCapacity;
+    private int refreshCurrentPacketSize() {
+        currentPacketSize = Math.max(currentPacketSize, packetSize.getAsInt());
+        return currentPacketSize;
     }
 
     private static ByteBuffer emptyBuffer(int capacity) {
@@ -120,17 +122,18 @@ final class SslNetWriteBuffer {
      * read that sends several batches reuses the buffer.
      */
     void shrinkIfSent() {
-        if (!buffer.hasRemaining() && buffer.capacity() > recordCapacity) {
-            buffer = emptyBuffer(recordCapacity);
+        if (!buffer.hasRemaining() && buffer.capacity() > currentPacketSize) {
+            buffer = emptyBuffer(currentPacketSize);
         }
     }
 
     /**
-     * Drops the unsent bytes, for a peer that has disconnected.
+     * Drops the unsent bytes, for a channel that is closing and cannot send them, such as after the peer has
+     * disconnected or a write failed.
      */
     void discard() {
         if (buffer.hasRemaining()) {
-            log.debug("Discarding write buffer {} since peer has disconnected", buffer);
+            log.debug("Discarding write buffer {} since it cannot be sent", buffer);
         }
         buffer.position(0);
         buffer.limit(0);
@@ -193,7 +196,7 @@ final class SslNetWriteBuffer {
      * {@code ssl.max.net.write.buffer.bytes}, which may hold less than two packets once the packet size grew.
      */
     boolean isBatchFull() {
-        int packetSize = currentPacketSize();
+        int packetSize = refreshCurrentPacketSize();
         int unsentBytes = buffer.remaining();
         return unsentBytes > packetSize || unsentBytes + packetSize > limits.maxNetWriteBufferBytes;
     }
@@ -208,7 +211,7 @@ final class SslNetWriteBuffer {
      */
     boolean growIfNoRoom() throws SSLException {
         int unsentBytes = buffer.remaining();
-        int required = unsentBytes + currentPacketSize();
+        int required = unsentBytes + refreshCurrentPacketSize();
         if (required <= buffer.capacity()) {
             return false;
         }
@@ -232,7 +235,7 @@ final class SslNetWriteBuffer {
         if (buffer.hasRemaining()) {
             throw new IllegalStateException("Buffer overflow with " + buffer.remaining() + " bytes unsent");
         }
-        int size = currentPacketSize();
+        int size = refreshCurrentPacketSize();
         if (buffer.capacity() >= size) {
             return false;
         }
