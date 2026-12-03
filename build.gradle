@@ -4311,6 +4311,13 @@ project(':connect:mirror') {
   jar {
     dependsOn copyDependantLibs
   }
+
+  // The MM2 integration test classes each start several embedded Connect workers, and every
+  // worker scans the test classpath for plugins. Run in one 2560m JVM, the last class
+  // fails with "GC overhead limit exceeded" during that scan; give each class its own JVM.
+  tasks.named('integrationTest') {
+    forkEvery = 1
+  }
 }
 
 project(':connect:mirror-client') {
