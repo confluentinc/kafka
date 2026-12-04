@@ -39,9 +39,10 @@ import javax.net.ssl.SSLException;
  * {@link #wrapPostHandshakeMessage(SSLEngine)}, and sent together once the read has unwrapped what it read.
  *
  * <p>The engine needs room for a whole packet to wrap even a small message, and returns BUFFER_OVERFLOW otherwise. The
- * buffer then grows to one batch of two packets, and a full batch is sent rather than grow past it. It grows further,
- * up to {@code ssl.max.net.write.buffer.bytes}, only if the socket doesn't take the bytes, and shrinks back to one
- * record at the end of the read that sends them.
+ * buffer then grows to two packets: a batch of unsent messages and the free packet the engine needs. The batch is
+ * full once it holds more than a packet, about 390 KeyUpdates, and is then sent rather than the buffer grow past two
+ * packets. The buffer grows further, up to {@code ssl.max.net.write.buffer.bytes}, only if the socket doesn't take the
+ * bytes, and shrinks back to one record at the end of the read that sends them.
  *
  * <p>This class never writes to the socket on its own. {@link SslTransportLayer} asks {@link #isBatchFull()} and
  * {@link #shouldSendAfterRead()}, and calls {@link #writeTo(WritableByteChannel)}.
@@ -189,11 +190,12 @@ final class SslNetWriteBuffer {
 
     /**
      * Whether more than a packet is unsent, so the buffer holds a full batch of post-handshake messages, which is sent
-     * rather than grow past it. Asked after the engine found less than a packet free to wrap the next one. A batch is
-     * then two packets: a packet of unsent bytes, about 390 KeyUpdates of 43 bytes, and the free packet the engine
-     * needs. One read can fill it, since it may unwrap any number of records. The batch is also full once the buffer
-     * cannot grow to fit another packet, so it is sent before the connection closes at
-     * {@code ssl.max.net.write.buffer.bytes}, which may hold less than two packets once the packet size grew.
+     * rather than the buffer grow past two packets. Asked after the engine found less than a packet free to wrap the
+     * next one. The buffer then holds two packets: the batch, a packet of unsent bytes or about 390 KeyUpdates of 43
+     * bytes, and the free packet the engine needs. One read can fill the batch, since it may unwrap any number of
+     * records. The batch is also full once the buffer cannot grow to fit another packet, so it is sent before the
+     * connection closes at {@code ssl.max.net.write.buffer.bytes}, which may hold less than two packets once the packet
+     * size grew.
      */
     boolean isBatchFull() {
         int packetSize = refreshCurrentPacketSize();
@@ -213,6 +215,7 @@ final class SslNetWriteBuffer {
         int unsentBytes = buffer.remaining();
         int required = unsentBytes + refreshCurrentPacketSize();
         if (required <= buffer.capacity()) {
+            // Compacting alone frees enough room, which the next wrap does.
             return false;
         }
         if (required > limits.maxNetWriteBufferBytes) {

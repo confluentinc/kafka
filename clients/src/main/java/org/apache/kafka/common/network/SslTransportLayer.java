@@ -705,7 +705,17 @@ public class SslTransportLayer implements TransportLayer {
         }
         // Send the post-handshake messages wrapped above in one write, rather than one for each.
         if (netWriteBuffer.shouldSendAfterRead()) {
-            flushNetWriteBuffer();
+            try {
+                flushNetWriteBuffer();
+            } catch (IOException e) {
+                if (read == 0) {
+                    throw e;
+                }
+                // Return the data read, as for end-of-stream. The messages stay unsent, so the next read or write
+                // sends them again and reports the failure.
+                log.debug("Failed to send TLS post-handshake messages after reading {} bytes, channelId {}", read,
+                    channelId, e);
+            }
         }
         netWriteBuffer.shrinkIfSent();
         updateBytesBuffered(readFromNetwork || read > 0);
@@ -739,8 +749,9 @@ public class SslTransportLayer implements TransportLayer {
                 ranTask = runDelegatedTasks();
                 handshakeStatus = sslEngine.getHandshakeStatus();
             }
-            // Each wrap must produce a message or leave a task to run, otherwise wrapping again would loop forever.
-            if (result.bytesProduced() == 0 && !ranTask) {
+            // While the engine still needs to wrap, each wrap must produce a message or leave a task to run, otherwise
+            // wrapping again would loop forever.
+            if (handshakeStatus == HandshakeStatus.NEED_WRAP && result.bytesProduced() == 0 && !ranTask) {
                 throw new IllegalStateException("No progress wrapping TLS post-handshake message");
             }
         }

@@ -147,9 +147,9 @@ public class BrokerSecurityConfigs {
 
     public static final String SSL_MAX_NET_WRITE_BUFFER_BYTES_CONFIG = "ssl.max.net.write.buffer.bytes";
     public static final String SSL_MAX_NET_WRITE_BUFFER_BYTES_DOC = "Maximum size of a connection's TLS network write buffer. "
-        + "It holds a TLS record of output, and grows only for unsent TLS post-handshake messages, such as KeyUpdates, "
-        + "which the JDK wraps in 43 bytes each. Those a read produces are sent together once the read ends, if the "
-        + "socket takes them. The engine needs room for a whole TLS record, about 16KB, to wrap each message, "
+        + "It holds a TLS record of output, and grows beyond a TLS record only for unsent TLS post-handshake messages, "
+        + "such as KeyUpdates, which the JDK wraps in 43 bytes each. The post-handshake messages a read produces are "
+        + "sent together once the read ends, if the socket takes them. The engine needs room for a whole TLS record, about 16KB, to wrap each message, "
         + "so the buffer may grow to two TLS records, and sends what it holds rather than grow past that. "
         + "It grows further only while the socket does not take the bytes, and the connection closes rather than "
         + "grow it past this. It shrinks back to one TLS record at the end of a read, once the bytes are sent. "

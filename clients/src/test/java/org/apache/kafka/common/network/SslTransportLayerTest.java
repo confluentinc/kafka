@@ -2723,6 +2723,63 @@ public class SslTransportLayerTest {
     }
 
     /**
+     * Tests that a server keeps the connection when its SSL engine wraps a post-handshake message without producing
+     * anything but no longer needs to wrap, and sends the message on a later wrap.
+     */
+    @Test
+    public void testServerKeepsConnectionOnPostHandshakeWrapThatFinishesWithoutProducing() throws Exception {
+        Args args = new Args("TLSv1.3", false);
+        AtomicBoolean finishWrap = new AtomicBoolean();
+        UnaryOperator<SSLEngine> serverEngineWrapper = sslEngine -> {
+            Answer<Object> delegate = AdditionalAnswers.delegatesTo(sslEngine);
+            return mock(SSLEngine.class, invocation -> {
+                if (finishWrap.get() && invocation.getMethod().getName().equals("wrap") &&
+                        invocation.getArguments().length == 2 && !((ByteBuffer) invocation.getArgument(0)).hasRemaining()) {
+                    finishWrap.set(false);
+                    return new SSLEngineResult(SSLEngineResult.Status.OK, SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING, 0, 0);
+                }
+                return delegate.answer(invocation);
+            });
+        };
+        try (RawTlsConnection connection = new RawTlsConnection(builder -> builder.configure(args.sslServerConfigs),
+                args.sslClientConfigs, serverEngineWrapper)) {
+            finishWrap.set(true);
+            writeKeyUpdatesAndMessage(connection, 1);
+            assertNull(connection.pollServer(1));
+            assertFalse(finishWrap.get(), "Server did not wrap the KeyUpdate response");
+        }
+    }
+
+    /**
+     * Tests that a server receives the data it read when sending the TLSv1.3 post-handshake messages it wrapped while
+     * reading fails at the end of the read, as when the peer has reset the connection, and that its next write reports
+     * the failure. A producer using acks=0 sends its last records this way.
+     */
+    @Test
+    public void testServerReceivesDataReadBeforeFailingToSendPostHandshakeMessages() throws Exception {
+        Args args = new Args("TLSv1.3", false);
+        try (RawTlsConnection connection = new RawTlsConnection(builder -> builder.configure(args.sslServerConfigs),
+                args.sslClientConfigs, UnaryOperator.identity())) {
+            connection.failServerWrites.set(true);
+            writeKeyUpdatesAndMessage(connection, 1);
+            AtomicInteger received = new AtomicInteger();
+            TestUtils.waitForCondition(() -> {
+                connection.serverSelector.poll(10);
+                received.addAndGet(connection.serverSelector.completedReceives().size());
+                return received.get() > 0 || connection.serverSelector.disconnected().containsKey(RawTlsConnection.SERVER_ID);
+            }, "Server neither received the message nor closed the connection");
+            assertEquals(1, received.get(), "Server dropped the message it read");
+            assertTrue(connection.serverTransportLayer.get().hasPendingWrites());
+
+            connection.startServerSend();
+            TestUtils.waitForCondition(() -> {
+                connection.serverSelector.poll(10);
+                return connection.serverSelector.disconnected().containsKey(RawTlsConnection.SERVER_ID);
+            }, "Server did not close the connection after failing to write");
+        }
+    }
+
+    /**
      * Tests that a server closes the connection when its SSL engine finds no room in netWriteBuffer to wrap a
      * post-handshake message even with a packet free, rather than retrying the wrap forever.
      */
@@ -3141,6 +3198,7 @@ public class SslTransportLayerTest {
         static final String SERVER_ID = "server";
 
         final AtomicBoolean blockServerWrites = new AtomicBoolean(false);
+        final AtomicBoolean failServerWrites = new AtomicBoolean(false);
         final AtomicLong serverBytesWritten = new AtomicLong();
         final AtomicInteger serverWrites = new AtomicInteger();
         final AtomicReference<SSLEngine> serverEngine = new AtomicReference<>();
@@ -3168,6 +3226,9 @@ public class SslTransportLayerTest {
                         protected boolean flushNetWriteBuffer() throws IOException {
                             if (blockServerWrites.get() && netWriteBuffer().hasRemaining()) {
                                 return false;
+                            }
+                            if (failServerWrites.get() && netWriteBuffer().hasRemaining()) {
+                                throw new IOException("Connection reset by peer");
                             }
                             int remaining = netWriteBuffer().remaining();
                             try {
