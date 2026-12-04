@@ -2775,7 +2775,8 @@ public class SslTransportLayerTest {
         channelBuilder.configure(args.sslClientConfigs);
         selector = new Selector(5000, new Metrics(), TIME, "MetricGroup", channelBuilder, new LogContext());
         String node = "0";
-        selector.connect(node, new InetSocketAddress("localhost", server.port()), BUFFER_SIZE, BUFFER_SIZE);
+        selector.connect(node, new InetSocketAddress("localhost", server.port()), BUFFER_SIZE, BUFFER_SIZE,
+            NetworkTestUtils.CLIENT_INSTANCE_ID);
 
         NetworkTestUtils.waitForChannelClose(selector, node, ChannelState.State.AUTHENTICATE);
     }
@@ -3215,7 +3216,7 @@ public class SslTransportLayerTest {
                 serverSocket.bind(new InetSocketAddress("localhost", 0));
                 String node = "0";
                 clientSelector.connect(node, new InetSocketAddress("localhost", serverSocket.socket().getLocalPort()),
-                    BUFFER_SIZE, BUFFER_SIZE);
+                    BUFFER_SIZE, BUFFER_SIZE, NetworkTestUtils.CLIENT_INSTANCE_ID);
                 SocketChannel serverChannel = serverSocket.accept();
                 serverChannel.configureBlocking(false);
                 serverSelector.register(SERVER_ID, serverChannel);
