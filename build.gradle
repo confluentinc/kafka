@@ -19,6 +19,17 @@ import java.nio.charset.StandardCharsets
 
 buildscript {
   repositories {
+    // CodeArtifact first, see pluginManagement in settings.gradle; Maven Central stays as the fallback.
+    if (findProperty('mavenThirdPartyPassword')) {
+      maven {
+        name = 'third-party-artifacts'
+        url = 'https://confluent-524708692776.d.codeartifact.us-west-2.amazonaws.com/maven/confluent-maven/'
+        credentials {
+          username = 'aws'  // CodeArtifact tokens always authenticate as 'aws'; mavenUsername is the publishing user
+          password = findProperty('mavenThirdPartyPassword')
+        }
+      }
+    }
     mavenCentral()
   }
   apply from: "$rootDir/gradle/dependencies.gradle"
@@ -188,6 +199,17 @@ ext {
 allprojects {
 
   repositories {
+    // CodeArtifact first (Maven Central rate-limits CI agents with HTTP 429); Maven Central stays as the fallback.
+    if (findProperty('mavenThirdPartyPassword')) {
+      maven {
+        name = 'third-party-artifacts'
+        url = 'https://confluent-524708692776.d.codeartifact.us-west-2.amazonaws.com/maven/confluent-maven/'
+        credentials {
+          username = 'aws'  // CodeArtifact tokens always authenticate as 'aws'; mavenUsername is the publishing user
+          password = findProperty('mavenThirdPartyPassword')
+        }
+      }
+    }
     mavenCentral()
   }
 
@@ -624,6 +646,12 @@ subprojects {
 	}
       }
     }
+  }
+
+  // Merge Gradle test retries into one <testcase> (Surefire format: <flakyFailure> when the retry passed,
+  // <rerunFailure> when it failed again), which is what scripts/check_test_failures.py reads.
+  tasks.withType(Test).configureEach {
+    reports.junitXml.mergeReruns = true
   }
 
   test {
@@ -4284,6 +4312,13 @@ project(':connect:mirror') {
 
   jar {
     dependsOn copyDependantLibs
+  }
+
+  // The MM2 integration test classes each start several embedded Connect workers, and every
+  // worker scans the test classpath for plugins. Run in one 2560m JVM, the last class
+  // fails with "GC overhead limit exceeded" during that scan; give each class its own JVM.
+  tasks.named('integrationTest') {
+    forkEvery = 1
   }
 }
 
