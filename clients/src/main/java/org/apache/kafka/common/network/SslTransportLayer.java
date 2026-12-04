@@ -734,7 +734,10 @@ public class SslTransportLayer implements TransportLayer {
         while (handshakeStatus == HandshakeStatus.NEED_WRAP) {
             SSLEngineResult result = netWriteBuffer.wrapPostHandshakeMessage(sslEngine);
             if (result.getStatus() == Status.CLOSED) {
-                throw new EOFException();
+                // The messages can't be sent once the outbound side is closed. Stop wrapping, so the read still
+                // returns the data it read; the next write reports the close.
+                handshakeStatus = result.getHandshakeStatus();
+                return;
             }
             if (result.getStatus() == Status.BUFFER_OVERFLOW) {
                 makeRoomForPostHandshakeMessage();
@@ -808,10 +811,11 @@ public class SslTransportLayer implements TransportLayer {
                 int read;
                 try {
                     read = read(dsts[i]);
-                } catch (EOFException e) {
-                    // Return the bytes already read; the next read reports the end-of-stream again.
-                    if (totalRead > 0)
+                } catch (IOException e) {
+                    // Return the bytes already read; the next read reports the end-of-stream or failure again.
+                    if (totalRead > 0) {
                         return totalRead;
+                    }
                     throw e;
                 }
                 if (read > 0)

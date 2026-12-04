@@ -2780,6 +2780,74 @@ public class SslTransportLayerTest {
     }
 
     /**
+     * Tests that a scattering read returns the data it read into its first buffers when reading into a later one
+     * fails, here because the server cannot send the TLSv1.3 post-handshake messages it wrapped while reading, and that
+     * the next read reports the failure.
+     */
+    @Test
+    public void testScatteringReadReturnsDataReadBeforeFailingToSendPostHandshakeMessages() throws Exception {
+        Args args = new Args("TLSv1.3", false);
+        try (RawTlsConnection connection = new RawTlsConnection(builder -> builder.configure(args.sslServerConfigs),
+                args.sslClientConfigs, UnaryOperator.identity())) {
+            connection.failServerWrites.set(true);
+            writeKeyUpdatesAndMessage(connection, 1);
+            SslTransportLayer transportLayer = connection.serverTransportLayer.get();
+            // The first buffer takes the whole message, so the read into the second finds no data.
+            ByteBuffer[] dsts = {ByteBuffer.allocate(MESSAGE_BYTES), ByteBuffer.allocate(1)};
+            long read = 0;
+            long end = System.currentTimeMillis() + 10_000;
+            while (read == 0 && System.currentTimeMillis() < end) {
+                read = transportLayer.read(dsts);
+            }
+            assertEquals(MESSAGE_BYTES, read);
+            assertThrows(IOException.class, () -> transportLayer.read(ByteBuffer.allocate(1)));
+        }
+    }
+
+    /**
+     * Tests that a server receives the data it read when its SSL engine, whose outbound side is closed, returns CLOSED
+     * wrapping the TLSv1.3 KeyUpdate it started while reading that data.
+     */
+    @Test
+    public void testServerReceivesDataReadWhenPostHandshakeWrapReturnsClosed() throws Exception {
+        Args args = new Args("TLSv1.3", false);
+        AtomicBoolean closeOutbound = new AtomicBoolean();
+        UnaryOperator<SSLEngine> serverEngineWrapper = sslEngine -> {
+            Answer<Object> delegate = AdditionalAnswers.delegatesTo(sslEngine);
+            return mock(SSLEngine.class, invocation -> {
+                String method = invocation.getMethod().getName();
+                if (!closeOutbound.get() || invocation.getArguments().length != 2) {
+                    return delegate.answer(invocation);
+                }
+                if (method.equals("unwrap")) {
+                    SSLEngineResult result = sslEngine.unwrap((ByteBuffer) invocation.getArgument(0),
+                        (ByteBuffer) invocation.getArgument(1));
+                    if (result.getStatus() != SSLEngineResult.Status.OK || result.bytesProduced() == 0) {
+                        return result;
+                    }
+                    // Start a KeyUpdate, as the JDK does past jdk.tls.keyLimits.
+                    sslEngine.beginHandshake();
+                    return new SSLEngineResult(result.getStatus(), sslEngine.getHandshakeStatus(),
+                        result.bytesConsumed(), result.bytesProduced());
+                }
+                if (method.equals("wrap") && !((ByteBuffer) invocation.getArgument(0)).hasRemaining()) {
+                    closeOutbound.set(false);
+                    return new SSLEngineResult(SSLEngineResult.Status.CLOSED,
+                        SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING, 0, 0);
+                }
+                return delegate.answer(invocation);
+            });
+        };
+        try (RawTlsConnection connection = new RawTlsConnection(builder -> builder.configure(args.sslServerConfigs),
+                args.sslClientConfigs, serverEngineWrapper)) {
+            closeOutbound.set(true);
+            writeKeyUpdatesAndMessage(connection, 0);
+            assertNull(connection.pollServer(1));
+            assertFalse(closeOutbound.get(), "Server did not wrap the KeyUpdate it started");
+        }
+    }
+
+    /**
      * Tests that a server closes the connection when its SSL engine finds no room in netWriteBuffer to wrap a
      * post-handshake message even with a packet free, rather than retrying the wrap forever.
      */
