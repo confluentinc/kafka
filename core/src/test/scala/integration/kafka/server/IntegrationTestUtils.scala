@@ -101,6 +101,10 @@ object IntegrationTestUtils {
 
   def connect(socketServer: SocketServer,
               listenerName: ListenerName): Socket = {
-    new Socket("localhost", socketServer.boundPort(listenerName))
+    val socket = new Socket("localhost", socketServer.boundPort(listenerName))
+    // A response that never arrives must fail the test after 3 minutes. Without a read timeout the test thread blocks in
+    // the socket read until the CI job is killed.
+    socket.setSoTimeout(180000)
+    socket
   }
 }
