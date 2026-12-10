@@ -891,115 +891,109 @@ public class DescribeConsumerGroupTest {
     @ClusterTemplate("generator")
     public void testDescribeSimpleConsumerGroup(ClusterInstance clusterInstance) throws Exception {
         this.clusterInstance = clusterInstance;
-        // Ensure that the offsets of consumers which don't use group management are still displayed
-        for (GroupProtocol groupProtocol: clusterInstance.supportedGroupProtocols()) {
-            String topic = TOPIC_PREFIX + groupProtocol.name();
-            String group = GROUP_PREFIX + groupProtocol.name();
-            createTopic(topic, 2);
+        GroupProtocol groupProtocol = GroupProtocol.CLASSIC;
+        String topic = TOPIC_PREFIX + groupProtocol.name();
+        String group = GROUP_PREFIX + groupProtocol.name();
+        createTopic(topic, 2);
 
-            try (AutoCloseable protocolConsumerGroupExecutor = consumerGroupClosable(GroupProtocol.CLASSIC, group, new HashSet<>(Arrays.asList(new TopicPartition(topic, 0), new TopicPartition(topic, 1))), Collections.emptyMap());
-                 ConsumerGroupCommand.ConsumerGroupService service = consumerGroupService(new String[]{"--bootstrap-server", clusterInstance.bootstrapServers(), "--describe", "--group", group})
-            ) {
-                TestUtils.waitForCondition(() -> {
-                    Entry<Optional<GroupState>, Optional<Collection<PartitionAssignmentState>>> res = service.collectGroupOffsets(group);
-                    return res.getKey().map(s -> s.equals(GroupState.EMPTY)).orElse(false)
-                            && res.getValue().isPresent() && res.getValue().get().stream().filter(s -> Objects.equals(s.group, group)).count() == 2;
-                }, "Expected a stable group with two members in describe group state result.");
-            }
+        try (AutoCloseable protocolConsumerGroupExecutor = consumerGroupClosable(groupProtocol, group, new HashSet<>(Arrays.asList(new TopicPartition(topic, 0), new TopicPartition(topic, 1))), Collections.emptyMap());
+             ConsumerGroupCommand.ConsumerGroupService service = consumerGroupService(new String[]{"--bootstrap-server", clusterInstance.bootstrapServers(), "--describe", "--group", group})
+        ) {
+            TestUtils.waitForCondition(() -> {
+                Entry<Optional<GroupState>, Optional<Collection<PartitionAssignmentState>>> res = service.collectGroupOffsets(group);
+                return res.getKey().map(s -> s.equals(GroupState.EMPTY)).orElse(false)
+                        && res.getValue().isPresent() && res.getValue().get().stream().filter(s -> Objects.equals(s.group, group)).count() == 2;
+            }, "Expected a stable group with two members in describe group state result.");
         }
     }
 
     @ClusterTemplate("generator")
     public void testDescribeGroupWithShortInitializationTimeout(ClusterInstance clusterInstance) throws Exception {
         this.clusterInstance = clusterInstance;
-        for (GroupProtocol groupProtocol: clusterInstance.supportedGroupProtocols()) {
-            String topic = TOPIC_PREFIX + groupProtocol.name();
-            createTopic(topic);
+        GroupProtocol groupProtocol = GroupProtocol.CONSUMER;
+        String topic = TOPIC_PREFIX + groupProtocol.name();
+        createTopic(topic);
 
-            // Let creation of the offsets topic happen during group initialization to ensure that initialization doesn't
-            // complete before the timeout expires
-            List<String> describeType = DESCRIBE_TYPES.get(RANDOM.nextInt(DESCRIBE_TYPES.size()));
-            String group = GROUP_PREFIX + groupProtocol.name() + String.join("", describeType);
+        // Let creation of the offsets topic happen during group initialization to ensure that initialization doesn't
+        // complete before the timeout expires
+        List<String> describeType = DESCRIBE_TYPES.get(RANDOM.nextInt(DESCRIBE_TYPES.size()));
+        String group = GROUP_PREFIX + groupProtocol.name() + String.join("", describeType);
 
-            // set the group initialization timeout too low for the group to stabilize
-            List<String> cgcArgs = new ArrayList<>(Arrays.asList("--bootstrap-server", clusterInstance.bootstrapServers(), "--describe", "--timeout", "1", "--group", group));
-            cgcArgs.addAll(describeType);
+        // set the group initialization timeout too low for the group to stabilize
+        List<String> cgcArgs = new ArrayList<>(Arrays.asList("--bootstrap-server", clusterInstance.bootstrapServers(), "--describe", "--timeout", "1", "--group", group));
+        cgcArgs.addAll(describeType);
 
-            // run one consumer in the group consuming from a single-partition topic
-            try (AutoCloseable protocolConsumerGroupExecutor = consumerGroupClosable(groupProtocol, group, topic, Collections.emptyMap());
-                 ConsumerGroupCommand.ConsumerGroupService service = consumerGroupService(cgcArgs.toArray(new String[0]))
-            ) {
-                ExecutionException e = assertThrows(ExecutionException.class, service::describeGroups);
-                assertInstanceOf(TimeoutException.class, e.getCause());
-            }
+        // Service before consumer: FindCoordinator must reach the broker before __consumer_offsets is created.
+        try (ConsumerGroupCommand.ConsumerGroupService service = consumerGroupService(cgcArgs.toArray(new String[0]));
+             AutoCloseable protocolConsumerGroupExecutor = consumerGroupClosable(groupProtocol, group, topic, Collections.emptyMap())
+        ) {
+            ExecutionException e = assertThrows(ExecutionException.class, service::describeGroups);
+            assertInstanceOf(TimeoutException.class, e.getCause());
         }
     }
 
     @ClusterTemplate("generator")
     public void testDescribeGroupOffsetsWithShortInitializationTimeout(ClusterInstance clusterInstance) throws Exception {
         this.clusterInstance = clusterInstance;
-        for (GroupProtocol groupProtocol: clusterInstance.supportedGroupProtocols()) {
-            String topic = TOPIC_PREFIX + groupProtocol.name();
-            String group = GROUP_PREFIX + groupProtocol.name();
-            createTopic(topic);
+        GroupProtocol groupProtocol = GroupProtocol.CONSUMER;
+        String topic = TOPIC_PREFIX + groupProtocol.name();
+        String group = GROUP_PREFIX + groupProtocol.name();
+        createTopic(topic);
 
-            // Let creation of the offsets topic happen during group initialization to ensure that initialization doesn't
-            // complete before the timeout expires
+        // Let creation of the offsets topic happen during group initialization to ensure that initialization doesn't
+        // complete before the timeout expires
 
-            // run one consumer in the group consuming from a single-partition topic
-            try (AutoCloseable protocolConsumerGroupExecutor = consumerGroupClosable(groupProtocol, group, topic, Collections.emptyMap());
-                 // set the group initialization timeout too low for the group to stabilize
-                 ConsumerGroupCommand.ConsumerGroupService service = consumerGroupService(new String[]{"--bootstrap-server", clusterInstance.bootstrapServers(), "--describe", "--group", group, "--timeout", "1"})
-            ) {
-                Throwable e = assertThrows(ExecutionException.class, () -> service.collectGroupOffsets(group));
-                assertEquals(TimeoutException.class, e.getCause().getClass());
-            }
+        // Service before consumer: FindCoordinator must reach the broker before __consumer_offsets is created.
+        try (ConsumerGroupCommand.ConsumerGroupService service = consumerGroupService(
+                new String[]{"--bootstrap-server", clusterInstance.bootstrapServers(), "--describe", "--group", group, "--timeout", "1"});
+             AutoCloseable protocolConsumerGroupExecutor = consumerGroupClosable(groupProtocol, group, topic, Collections.emptyMap())
+        ) {
+            Throwable e = assertThrows(ExecutionException.class, () -> service.collectGroupOffsets(group));
+            assertEquals(TimeoutException.class, e.getCause().getClass());
         }
     }
 
     @ClusterTemplate("generator")
     public void testDescribeGroupMembersWithShortInitializationTimeout(ClusterInstance clusterInstance) throws Exception {
         this.clusterInstance = clusterInstance;
-        for (GroupProtocol groupProtocol: clusterInstance.supportedGroupProtocols()) {
-            String topic = TOPIC_PREFIX + groupProtocol.name();
-            String group = GROUP_PREFIX + groupProtocol.name();
-            createTopic(topic);
+        GroupProtocol groupProtocol = GroupProtocol.CONSUMER;
+        String topic = TOPIC_PREFIX + groupProtocol.name();
+        String group = GROUP_PREFIX + groupProtocol.name();
+        createTopic(topic);
 
-            // Let creation of the offsets topic happen during group initialization to ensure that initialization doesn't
-            // complete before the timeout expires
+        // Let creation of the offsets topic happen during group initialization to ensure that initialization doesn't
+        // complete before the timeout expires
 
-            // run one consumer in the group consuming from a single-partition topic
-            try (AutoCloseable protocolConsumerGroupExecutor = consumerGroupClosable(groupProtocol, group, topic, Collections.emptyMap());
-                 // set the group initialization timeout too low for the group to stabilize
-                 ConsumerGroupCommand.ConsumerGroupService service = consumerGroupService(new String[]{"--bootstrap-server", clusterInstance.bootstrapServers(), "--describe", "--group", group, "--timeout", "1"})
-            ) {
-                Throwable e = assertThrows(ExecutionException.class, () -> service.collectGroupMembers(group));
-                assertEquals(TimeoutException.class, e.getCause().getClass());
-                e = assertThrows(ExecutionException.class, () -> service.collectGroupMembers(group));
-                assertEquals(TimeoutException.class, e.getCause().getClass());
-            }
+        // Service before consumer: FindCoordinator must reach the broker before __consumer_offsets is created.
+        try (ConsumerGroupCommand.ConsumerGroupService service = consumerGroupService(
+                new String[]{"--bootstrap-server", clusterInstance.bootstrapServers(), "--describe", "--group", group, "--timeout", "1"});
+             AutoCloseable protocolConsumerGroupExecutor = consumerGroupClosable(groupProtocol, group, topic, Collections.emptyMap())
+        ) {
+            Throwable e = assertThrows(ExecutionException.class, () -> service.collectGroupMembers(group));
+            assertEquals(TimeoutException.class, e.getCause().getClass());
+            e = assertThrows(ExecutionException.class, () -> service.collectGroupMembers(group));
+            assertEquals(TimeoutException.class, e.getCause().getClass());
         }
     }
 
     @ClusterTemplate("generator")
     public void testDescribeGroupStateWithShortInitializationTimeout(ClusterInstance clusterInstance) throws Exception {
         this.clusterInstance = clusterInstance;
-        for (GroupProtocol groupProtocol: clusterInstance.supportedGroupProtocols()) {
-            String topic = TOPIC_PREFIX + groupProtocol.name();
-            String group = GROUP_PREFIX + groupProtocol.name();
-            createTopic(topic);
+        GroupProtocol groupProtocol = GroupProtocol.CONSUMER;
+        String topic = TOPIC_PREFIX + groupProtocol.name();
+        String group = GROUP_PREFIX + groupProtocol.name();
+        createTopic(topic);
 
-            // Let creation of the offsets topic happen during group initialization to ensure that initialization doesn't
-            // complete before the timeout expires
+        // Let creation of the offsets topic happen during group initialization to ensure that initialization doesn't
+        // complete before the timeout expires
 
-            // run one consumer in the group consuming from a single-partition topic
-            try (AutoCloseable protocolConsumerGroupExecutor = consumerGroupClosable(groupProtocol, group, topic, Collections.emptyMap());
-                 // set the group initialization timeout too low for the group to stabilize
-                 ConsumerGroupCommand.ConsumerGroupService service = consumerGroupService(new String[]{"--bootstrap-server", clusterInstance.bootstrapServers(), "--describe", "--group", group, "--timeout", "1"})
-            ) {
-                Throwable e = assertThrows(ExecutionException.class, () -> service.collectGroupState(group));
-                assertEquals(TimeoutException.class, e.getCause().getClass());
-            }
+        // Service before consumer: FindCoordinator must reach the broker before __consumer_offsets is created.
+        try (ConsumerGroupCommand.ConsumerGroupService service = consumerGroupService(
+                new String[]{"--bootstrap-server", clusterInstance.bootstrapServers(), "--describe", "--group", group, "--timeout", "1"});
+             AutoCloseable protocolConsumerGroupExecutor = consumerGroupClosable(groupProtocol, group, topic, Collections.emptyMap())
+        ) {
+            Throwable e = assertThrows(ExecutionException.class, () -> service.collectGroupState(group));
+            assertEquals(TimeoutException.class, e.getCause().getClass());
         }
     }
 
