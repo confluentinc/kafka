@@ -604,11 +604,18 @@ class AssignmentValidationTest(VerifiableConsumerTest):
                                        assignment_strategy=assignment_strategy,
                                        group_protocol=group_protocol,
                                        group_remote_assignor=group_remote_assignor)
+        # With the consumer group protocol, this consumer runs rebalance callbacks only when its application
+        # thread wakes up from waiting for fetched data. On this idle topic that happens about once per
+        # heartbeat interval (5 s), and moving partitions to a new member needs several callbacks in sequence
+        # (revoke and then assign on the old owner, assign on the new owner), so the group can take 20-30 s
+        # to converge. KAFKA-19259 removes that delay in later releases.
+        assignment_timeout_sec = 45 if group_protocol == consumer_group.consumer_group_protocol else 15
         for num_started, node in enumerate(consumer.nodes, 1):
             consumer.start_node(node)
             self.await_members(consumer, num_started)
+            # err_msg is a callable so that the message shows the assignment at the time of the failure
             wait_until(lambda: self.valid_assignment(self.TOPIC, self.NUM_PARTITIONS, consumer.current_assignment()),
-                timeout_sec=15,
-                err_msg="expected valid assignments of %d partitions when num_started %d: %s" % \
+                timeout_sec=assignment_timeout_sec,
+                err_msg=lambda: "expected valid assignments of %d partitions when num_started %d: %s" % \
                         (self.NUM_PARTITIONS, num_started, \
                          [(str(node.account), a) for node, a in consumer.current_assignment().items()]))
