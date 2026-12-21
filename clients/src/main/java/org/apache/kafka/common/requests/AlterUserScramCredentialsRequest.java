@@ -82,4 +82,19 @@ public class AlterUserScramCredentialsRequest extends AbstractRequest {
                         .collect(Collectors.toList());
         return new AlterUserScramCredentialsResponse(new AlterUserScramCredentialsResponseData().setResults(results));
     }
+
+    private static String maskData(AlterUserScramCredentialsRequestData data) {
+        AlterUserScramCredentialsRequestData tempData = data.duplicate();
+        tempData.upsertions().forEach(upsertion -> {
+            upsertion.setSalt(new byte[0]);
+            upsertion.setSaltedPassword(new byte[0]);
+        });
+        return tempData.toString();
+    }
+
+    // Do not print salt or saltedPassword
+    @Override
+    public String toString(boolean verbose) {
+        return maskData(data);
+    }
 }
