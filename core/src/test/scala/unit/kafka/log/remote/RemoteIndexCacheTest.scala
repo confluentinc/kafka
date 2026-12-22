@@ -87,7 +87,11 @@ class RemoteIndexCacheTest {
       case _: IOException => // ignore
     }
     // Verify no lingering threads. It is important to have this as the very last statement in the @aftereach
-    // because this may throw an exception and prevent cleanup after it
+    // because this may throw an exception and prevent cleanup after it.
+    // The cleaner thread can still be alive for a moment after the cache has been closed, so wait for it to end.
+    TestUtils.waitUntilTrue(() => Thread.getAllStackTraces.keySet().stream()
+      .noneMatch(t => !t.isDaemon && t.isAlive && t.getName.startsWith(REMOTE_LOG_INDEX_CACHE_CLEANER_THREAD)),
+      s"Thread leak detected: $REMOTE_LOG_INDEX_CACHE_CLEANER_THREAD")
     TestUtils.assertNoNonDaemonThreads(REMOTE_LOG_INDEX_CACHE_CLEANER_THREAD)
   }
 
@@ -291,14 +295,26 @@ class RemoteIndexCacheTest {
     verify(cacheEntry.offsetIndex).renameTo(any(classOf[File]))
     verify(cacheEntry.txnIndex).renameTo(any(classOf[File]))
 
+    // wait until the delete method is invoked
+    TestUtils.waitUntilTrue(() => {
+      try {
+        verify(cacheEntry.timeIndex).deleteIfExists()
+        verify(cacheEntry.offsetIndex).deleteIfExists()
+        verify(cacheEntry.txnIndex).deleteIfExists()
+        true
+      } catch {
+        case _: AssertionError => false
+      }
+    }, "Failed to delete index file")
+
     // verify no index files on disk
-    assertFalse(getIndexFileFromRemoteCacheDir(cache, LogFileUtils.INDEX_FILE_SUFFIX).isPresent,
+    TestUtils.waitUntilTrue(() => !getIndexFileFromRemoteCacheDir(cache, LogFileUtils.INDEX_FILE_SUFFIX).isPresent,
       s"Offset index file should not be present on disk at ${tpDir.toPath}")
-    assertFalse(getIndexFileFromRemoteCacheDir(cache, LogFileUtils.TXN_INDEX_FILE_SUFFIX).isPresent,
+    TestUtils.waitUntilTrue(() => !getIndexFileFromRemoteCacheDir(cache, LogFileUtils.TXN_INDEX_FILE_SUFFIX).isPresent,
       s"Txn index file should not be present on disk at ${tpDir.toPath}")
-    assertFalse(getIndexFileFromRemoteCacheDir(cache, LogFileUtils.TIME_INDEX_FILE_SUFFIX).isPresent,
+    TestUtils.waitUntilTrue(() => !getIndexFileFromRemoteCacheDir(cache, LogFileUtils.TIME_INDEX_FILE_SUFFIX).isPresent,
       s"Time index file should not be present on disk at ${tpDir.toPath}")
-    assertFalse(getIndexFileFromRemoteCacheDir(cache, LogFileUtils.DELETED_FILE_SUFFIX).isPresent,
+    TestUtils.waitUntilTrue(() => !getIndexFileFromRemoteCacheDir(cache, LogFileUtils.DELETED_FILE_SUFFIX).isPresent,
       s"Index file marked for deletion should not be present on disk at ${tpDir.toPath}")
   }
 
