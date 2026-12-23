@@ -30,14 +30,18 @@ import java.util.Map;
 public class MonitorableSinkConnector extends TestableSinkConnector {
 
     public static final String VALUE = "started";
-    public static MetricName metricsName = null;
+    // Name registered by the most recently started instance; read by single-instance tests.
+    public static volatile MetricName metricsName = null;
 
     @Override
     public void start(Map<String, String> props) {
         super.start(props);
         PluginMetrics pluginMetrics = context.pluginMetrics();
-        metricsName = pluginMetrics.metricName("start", "description", new LinkedHashMap<>());
-        pluginMetrics.addMetric(metricsName, (Gauge<Object>) (config, now) -> VALUE);
+        // Use a local name: instances start concurrently on one worker and the static is shared,
+        // so another instance could overwrite it between metricName() and addMetric().
+        MetricName name = pluginMetrics.metricName("start", "description", new LinkedHashMap<>());
+        pluginMetrics.addMetric(name, (Gauge<Object>) (config, now) -> VALUE);
+        metricsName = name;
     }
 
     @Override
@@ -47,15 +51,19 @@ public class MonitorableSinkConnector extends TestableSinkConnector {
 
     public static class MonitorableSinkTask extends TestableSinkTask {
 
-        public static MetricName metricsName = null;
+        // Name registered by the most recently started instance; read by single-instance tests.
+        public static volatile MetricName metricsName = null;
         private int count = 0;
 
         @Override
         public void start(Map<String, String> props) {
             super.start(props);
             PluginMetrics pluginMetrics = context.pluginMetrics();
-            metricsName = pluginMetrics.metricName("put", "description", new LinkedHashMap<>());
-            pluginMetrics.addMetric(metricsName, (Measurable) (config, now) -> count);
+            // Use a local name: instances start concurrently on one worker and the static is shared,
+            // so another instance could overwrite it between metricName() and addMetric().
+            MetricName name = pluginMetrics.metricName("put", "description", new LinkedHashMap<>());
+            pluginMetrics.addMetric(name, (Measurable) (config, now) -> count);
+            metricsName = name;
         }
 
         @Override
