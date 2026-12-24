@@ -3721,4 +3721,23 @@ public class RequestResponseTest {
                 parseRequest(SASL_AUTHENTICATE, SASL_AUTHENTICATE.latestVersion(), accessor.buffer())).getMessage();
         assertEquals("Error reading byte array of 32767 byte(s): only 3 byte(s) available", msg);
     }
+
+    @Test
+    public void testToStringOverrides() {
+        byte[] secret = {1, 2, 3};
+        AlterUserScramCredentialsRequestData scramData = new AlterUserScramCredentialsRequestData();
+        scramData.upsertions().add(new AlterUserScramCredentialsRequestData.ScramCredentialUpsertion()
+                .setName("user").setMechanism((byte) 1).setIterations(4096).setSalt(secret).setSaltedPassword(secret));
+        List<AbstractRequest> requests = Arrays.asList(
+                new AlterUserScramCredentialsRequest.Builder(scramData).build(),
+                new RenewDelegationTokenRequest.Builder(new RenewDelegationTokenRequestData().setHmac(secret)).build(),
+                new ExpireDelegationTokenRequest.Builder(new ExpireDelegationTokenRequestData().setHmac(secret)).build(),
+                new SaslAuthenticateRequest(new SaslAuthenticateRequestData().setAuthBytes(secret), (short) 2));
+
+        for (AbstractRequest request : requests) {
+            assertFalse(request.toString(true).contains("[1, 2, 3]"), request.toString(true));
+            assertFalse(request.toString(false).contains("[1, 2, 3]"), request.toString(false));
+            assertFalse(request.toString().contains("[1, 2, 3]"), request.toString());
+        }
+    }
 }

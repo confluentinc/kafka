@@ -77,4 +77,16 @@ public class ExpireDelegationTokenRequest extends AbstractRequest {
             return data.toString();
         }
     }
+
+    private static String maskData(ExpireDelegationTokenRequestData data) {
+        ExpireDelegationTokenRequestData tempData = data.duplicate();
+        tempData.setHmac(new byte[0]);
+        return tempData.toString();
+    }
+
+    // Do not print Hmac, overwrite a temp copy of the data with empty content
+    @Override
+    public String toString(boolean verbose) {
+        return maskData(data);
+    }
 }
