@@ -72,6 +72,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
@@ -431,22 +432,47 @@ public class KafkaClusterTestKit implements AutoCloseable {
     }
 
     public void startup() throws ExecutionException, InterruptedException {
-        List<Future<?>> futures = new ArrayList<>();
+        List<Entry<String, Future<?>>> futures = new ArrayList<>();
         try {
             // Note the startup order here is chosen to be consistent with
             // `KafkaRaftServer`. See comments in that class for an explanation.
-            for (ControllerServer controller : controllers.values()) {
-                futures.add(executorService.submit(controller::startup));
+            for (Entry<Integer, ControllerServer> entry : controllers.entrySet()) {
+                ControllerServer controller = entry.getValue();
+                futures.add(new SimpleImmutableEntry<>("controller" + entry.getKey(),
+                    executorService.submit(controller::startup)));
             }
-            for (BrokerServer broker : brokers.values()) {
-                futures.add(executorService.submit(broker::startup));
+            for (Entry<Integer, BrokerServer> entry : brokers.entrySet()) {
+                BrokerServer broker = entry.getValue();
+                futures.add(new SimpleImmutableEntry<>("broker" + entry.getKey(),
+                    executorService.submit(broker::startup)));
             }
-            for (Future<?> future: futures) {
-                future.get();
+            long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(STARTUP_TIMEOUT_MS);
+            for (Entry<String, Future<?>> entry : futures) {
+                awaitFuture(entry.getValue(), deadlineNs, entry.getKey() + " to start up");
             }
         } catch (Exception e) {
-            for (Future<?> future: futures) {
-                future.cancel(true);
+            Throwable cause = e instanceof ExecutionException ? e.getCause() : null;
+            for (Entry<String, Future<?>> entry : futures) {
+                Future<?> future = entry.getValue();
+                if (future.isDone() && !future.isCancelled()) {
+                    // A node that already finished: if it failed, keep its error, so a timeout on another node doesn't
+                    // hide it.
+                    try {
+                        future.get();
+                    } catch (ExecutionException failed) {
+                        if (failed.getCause() == cause) {
+                            // The exception being thrown: keep it unchanged (tests assert on its message), log the node.
+                            log.error("{} failed to start up", entry.getKey(), cause);
+                        } else {
+                            e.addSuppressed(
+                                new RuntimeException(entry.getKey() + " failed to start up", failed.getCause()));
+                        }
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                } else {
+                    future.cancel(true);
+                }
             }
             throw e;
         }
@@ -461,7 +487,9 @@ public class KafkaClusterTestKit implements AutoCloseable {
         // If we choose a standby controller, we will wait slightly longer.
         ControllerServer controllerServer = controllers.values().iterator().next();
         Controller controller = controllerServer.controller();
-        controller.waitForReadyBrokers(brokers.size()).get();
+        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(STARTUP_TIMEOUT_MS);
+        awaitFuture(controller.waitForReadyBrokers(brokers.size()), deadlineNs,
+            "the controller to mark all brokers ready");
 
         // make sure metadata cache in each broker server is up-to-date
         TestUtils.waitForCondition(() ->
@@ -623,7 +651,16 @@ public class KafkaClusterTestKit implements AutoCloseable {
                 futureEntries.add(new SimpleImmutableEntry<>("broker" + brokerId,
                     executorService.submit((Runnable) broker::shutdown)));
             }
-            waitForAllFutures(futureEntries);
+            Exception failure = null;
+            try {
+                waitForAllFutures(futureEntries);
+            } catch (Exception e) {
+                // Shut the controllers down anyway, so a stuck broker doesn't leave them running in this test JVM.
+                for (Entry<String, Future<?>> entry : futureEntries) {
+                    entry.getValue().cancel(true);
+                }
+                failure = e;
+            }
             futureEntries.clear();
             for (Entry<Integer, ControllerServer> entry : controllers.entrySet()) {
                 int controllerId = entry.getKey();
@@ -631,7 +668,18 @@ public class KafkaClusterTestKit implements AutoCloseable {
                 futureEntries.add(new SimpleImmutableEntry<>("controller" + controllerId,
                     executorService.submit(controller::shutdown)));
             }
-            waitForAllFutures(futureEntries);
+            try {
+                waitForAllFutures(futureEntries);
+            } catch (Exception e) {
+                if (failure == null) {
+                    failure = e;
+                } else {
+                    failure.addSuppressed(e);
+                }
+            }
+            if (failure != null) {
+                throw failure; // the catch below cancels the controller futures that are still running
+            }
             futureEntries.clear();
             Utils.delete(baseDirectory);
         } catch (Exception e) {
@@ -646,12 +694,42 @@ public class KafkaClusterTestKit implements AutoCloseable {
         faultHandlerFactory.nonFatalFaultHandler().maybeRethrowFirstException();
     }
 
+    // Upper bounds for cluster startup, readiness and shutdown. A controller or broker that never finishes starting or
+    // stopping now fails the test with a clear error instead of blocking its test JVM until the CI job is killed.
+    private static final long STARTUP_TIMEOUT_MS = TimeUnit.MINUTES.toMillis(3);
+    private static final long SHUTDOWN_TIMEOUT_MS = TimeUnit.MINUTES.toMillis(2);
+
+    // deadlineNs is a System.nanoTime() value, so a wall-clock step can't shorten or stretch the bound.
+    private static void awaitFuture(Future<?> future, long deadlineNs, String what)
+            throws ExecutionException, InterruptedException {
+        try {
+            future.get(Math.max(0, deadlineNs - System.nanoTime()), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException e) {
+            throw new RuntimeException("Timed out waiting for " + what, e);
+        }
+    }
+
     private void waitForAllFutures(List<Entry<String, Future<?>>> futureEntries)
             throws Exception {
+        // Wait for every node up to the shared deadline, so one failed or stuck node doesn't get the others cancelled
+        // while their shutdown is still running normally.
+        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(SHUTDOWN_TIMEOUT_MS);
+        Exception failure = null;
         for (Entry<String, Future<?>> entry : futureEntries) {
             log.debug("waiting for {} to shut down.", entry.getKey());
-            entry.getValue().get();
-            log.debug("{} successfully shut down.", entry.getKey());
+            try {
+                awaitFuture(entry.getValue(), deadlineNs, entry.getKey() + " to shut down");
+                log.debug("{} successfully shut down.", entry.getKey());
+            } catch (ExecutionException | RuntimeException e) {
+                if (failure == null) {
+                    failure = e;
+                } else {
+                    failure.addSuppressed(e);
+                }
+            }
+        }
+        if (failure != null) {
+            throw failure;
         }
     }
 }
