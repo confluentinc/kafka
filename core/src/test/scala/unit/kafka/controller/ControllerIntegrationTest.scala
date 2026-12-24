@@ -1674,6 +1674,7 @@ class ControllerIntegrationTest extends QuorumTestHarness {
     TestUtils.createTopic(zkClient, tp.topic, partitionReplicaAssignment = assignment, servers = servers)
     waitForPartitionState(tp, firstControllerEpoch, controllerId, LeaderAndIsr.InitialLeaderEpoch,
       "failed to get expected partition state upon topic creation")
+    awaitControllerTopicId(tp)
     val topicId = controller.controllerContext.topicIds.get("t").get
 
     servers(controllerId).shutdown()
@@ -1681,6 +1682,7 @@ class ControllerIntegrationTest extends QuorumTestHarness {
     servers(controllerId).startup()
     TestUtils.waitUntilTrue(() => zkClient.getControllerId.isDefined, "failed to elect a controller")
     val controller2 = getController().kafkaController
+    awaitControllerTopicId(tp)
     assertEquals(topicId, controller2.controllerContext.topicIds.get("t").get)
   }
 
@@ -1907,6 +1909,18 @@ class ControllerIntegrationTest extends QuorumTestHarness {
 
   private def waitUntilControllerEpoch(epoch: Int, message: String): Unit = {
     TestUtils.waitUntilTrue(() => zkClient.getControllerEpoch.map(_._1).contains(epoch) , message)
+  }
+
+  /**
+   * Waits until the controller context holds a consistent topic ID for the topic (`topicIds` is updated before
+   * `topicNames`). waitForPartitionState alone is not enough, e.g. after a restart the ZK partition state is
+   * unchanged, so it can return before the new controller has assigned or loaded topic IDs.
+   */
+  private def awaitControllerTopicId(tp: TopicPartition): Unit = {
+    TestUtils.waitUntilTrue(() => {
+      val controllerContext = servers.head.kafkaController.controllerContext
+      controllerContext.topicIds.get(tp.topic).exists(topicId => controllerContext.topicNames.get(topicId).contains(tp.topic))
+    }, s"Timed out waiting for a consistent topic ID for ${tp.topic} in the controller context")
   }
 
   private def waitForPartitionState(tp: TopicPartition,
