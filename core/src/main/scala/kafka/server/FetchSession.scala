@@ -31,6 +31,7 @@ import java.util.{Collections, Optional}
 import java.util.concurrent.{ThreadLocalRandom, TimeUnit}
 
 import scala.collection.mutable
+import scala.jdk.CollectionConverters._
 import scala.math.Ordered.orderingToOrdered
 
 object FetchSession {
@@ -43,6 +44,7 @@ object FetchSession {
   val NUM_INCREMENTAL_FETCH_SESSIONS = "NumIncrementalFetchSessions"
   val NUM_INCREMENTAL_FETCH_PARTITIONS_CACHED = "NumIncrementalFetchPartitionsCached"
   val INCREMENTAL_FETCH_SESSIONS_EVICTIONS_PER_SEC = "IncrementalFetchSessionEvictionsPerSec"
+  val FETCH_SESSION_PARTITION_LIMIT_EXCEEDED_PER_SEC = "FetchSessionPartitionLimitExceededPerSec"
   val EVICTIONS = "evictions"
 
   def partitionsToLogString(partitions: util.Collection[TopicIdPartition], traceEnabled: Boolean): String = {
@@ -267,30 +269,50 @@ class FetchSession(val id: Int,
 
   type TL = util.ArrayList[TopicIdPartition]
 
+  // Copy the cached partitions into fetch data for a sessionless fetch.
+  def toSessionlessFetchData(topicNames: FetchSession.TOPIC_NAME_MAP): util.Map[TopicIdPartition, FetchRequest.PartitionData] = synchronized {
+    val fetchData = new util.LinkedHashMap[TopicIdPartition, FetchRequest.PartitionData]
+    partitionMap.forEach { part =>
+      if (usesTopicIds)
+        part.maybeResolveUnknownName(topicNames)
+      fetchData.put(new TopicIdPartition(part.topicId, new TopicPartition(part.topic, part.partition)), part.reqData)
+    }
+    fetchData
+  }
+
   // Update the cached partition data based on the request.
   def update(fetchData: FetchSession.REQ_MAP,
              toForget: util.List[TopicIdPartition],
-             reqMetadata: JFetchMetadata): (TL, TL, TL) = synchronized {
+             reqMetadata: JFetchMetadata,
+             maxPartitions: Int): (TL, TL, TL, TL) = synchronized {
     val added = new TL
     val updated = new TL
     val removed = new TL
-    fetchData.forEach { (topicPart, reqData) =>
-      val cachedPartitionKey = new CachedPartition(topicPart, reqData)
-      val cachedPart = partitionMap.find(cachedPartitionKey)
-      if (cachedPart == null) {
-        partitionMap.mustAdd(cachedPartitionKey)
-        added.add(topicPart)
-      } else {
-        cachedPart.updateRequestParams(reqData)
-        updated.add(topicPart)
-      }
-    }
+    val notAdded = new TL
     toForget.forEach { p =>
-      if (partitionMap.remove(new CachedPartition(p))) {
+      if (!fetchData.containsKey(p) && partitionMap.remove(new CachedPartition(p))) {
         removed.add(p)
       }
     }
-    (added, updated, removed)
+    fetchData.forEach { (topicPart, reqData) =>
+      val cachedPartitionKey = new CachedPartition(topicPart, reqData)
+      val cachedPart = partitionMap.find(cachedPartitionKey)
+      if (cachedPart != null) {
+        cachedPart.updateRequestParams(reqData)
+        updated.add(topicPart)
+      } else if (partitionMap.size < maxPartitions) {
+        partitionMap.mustAdd(cachedPartitionKey)
+        added.add(topicPart)
+      } else {
+        notAdded.add(topicPart)
+      }
+    }
+    toForget.forEach { p =>
+      if (fetchData.containsKey(p) && partitionMap.remove(new CachedPartition(p))) {
+        removed.add(p)
+      }
+    }
+    (added, updated, removed, notAdded)
   }
 
   override def toString: String = synchronized {
@@ -333,8 +355,19 @@ trait FetchContext extends Logging {
   /**
     * Return an empty throttled response due to quota violation.
     */
-  def getThrottledResponse(throttleTimeMs: Int): FetchResponse =
+  def getThrottledResponse(throttleTimeMs: Int, updates: FetchSession.RESP_MAP): FetchResponse =
     FetchResponse.of(Errors.NONE, throttleTimeMs, INVALID_SESSION_ID, new FetchSession.RESP_MAP)
+
+  /**
+    * Partitions the client is not authorized for, or (for non-privileged sessions) that are unknown,
+    * should not be kept in a fetch session.
+    */
+  protected def hasUncacheablePartition(updates: FetchSession.RESP_MAP, privileged: Boolean): Boolean =
+    updates.values.asScala.exists { respData =>
+      val errorCode = respData.errorCode
+      errorCode == Errors.TOPIC_AUTHORIZATION_FAILED.code || (!privileged &&
+        (errorCode == Errors.UNKNOWN_TOPIC_OR_PARTITION.code || errorCode == Errors.UNKNOWN_TOPIC_ID.code))
+    }
 }
 
 /**
@@ -422,19 +455,25 @@ class FullFetchContext(private val time: Time,
   }
 
   override def updateAndGenerateResponseData(updates: FetchSession.RESP_MAP): FetchResponse = {
-    def createNewSession: FetchSession.CACHE_MAP = {
-      val cachedPartitions = new FetchSession.CACHE_MAP(updates.size)
-      updates.forEach { (part, respData) =>
-        val reqData = fetchData.get(part)
-        cachedPartitions.mustAdd(new CachedPartition(part, reqData, respData))
+    if (updates.isEmpty || hasUncacheablePartition(updates, isFromFollower)) {
+      debug(s"Full fetch context not creating a session for no partitions or an unauthorized or unknown partition, " +
+        s"returning ${partitionsToLogString(updates.keySet)}")
+      FetchResponse.of(Errors.NONE, 0, INVALID_SESSION_ID, updates)
+    } else {
+      def createNewSession: FetchSession.CACHE_MAP = {
+        val cachedPartitions = new FetchSession.CACHE_MAP(updates.size)
+        updates.forEach { (part, respData) =>
+          val reqData = fetchData.get(part)
+          cachedPartitions.mustAdd(new CachedPartition(part, reqData, respData))
+        }
+        cachedPartitions
       }
-      cachedPartitions
+      val responseSessionId = cache.maybeCreateSession(time.milliseconds(), isFromFollower,
+          updates.size, usesTopicIds, () => createNewSession)
+      debug(s"Full fetch context with session id $responseSessionId returning " +
+        s"${partitionsToLogString(updates.keySet)}")
+      FetchResponse.of(Errors.NONE, 0, responseSessionId, updates)
     }
-    val responseSessionId = cache.maybeCreateSession(time.milliseconds(), isFromFollower,
-        updates.size, usesTopicIds, () => createNewSession)
-    debug(s"Full fetch context with session id $responseSessionId returning " +
-      s"${partitionsToLogString(updates.keySet)}")
-    FetchResponse.of(Errors.NONE, 0, responseSessionId, updates)
   }
 }
 
@@ -448,11 +487,13 @@ object IncrementalFetchContext {
   * @param time         The clock to use.
   * @param reqMetadata  The request metadata.
   * @param session      The incremental fetch request session.
+  * @param cache        The fetch session cache which holds the session.
   * @param topicNames   A mapping from topic ID to topic name used to resolve partitions already in the session.
   */
 class IncrementalFetchContext(private val time: Time,
                               private val reqMetadata: JFetchMetadata,
                               private val session: FetchSession,
+                              private val cache: FetchSessionCache,
                               private val topicNames: FetchSession.TOPIC_NAME_MAP) extends FetchContext {
 
   override lazy val logger = IncrementalFetchContext.logger
@@ -524,40 +565,57 @@ class IncrementalFetchContext(private val time: Time,
   }
 
   override def updateAndGenerateResponseData(updates: FetchSession.RESP_MAP): FetchResponse = {
-    session.synchronized {
+    val response = session.synchronized {
       // Check to make sure that the session epoch didn't change in between
       // creating this fetch context and generating this response.
       val expectedEpoch = JFetchMetadata.nextEpoch(reqMetadata.epoch)
       if (session.epoch != expectedEpoch) {
         info(s"Incremental fetch session ${session.id} expected epoch $expectedEpoch, but " +
           s"got ${session.epoch}.  Possible duplicate request.")
-        FetchResponse.of(Errors.INVALID_FETCH_SESSION_EPOCH, 0, session.id, new FetchSession.RESP_MAP)
+        Some(FetchResponse.of(Errors.INVALID_FETCH_SESSION_EPOCH, 0, session.id, new FetchSession.RESP_MAP))
       } else {
+        val uncacheable = hasUncacheablePartition(updates, session.privileged)
         // Iterate over the update list using PartitionIterator. This will prune updates which don't need to be sent
         val partitionIter = new PartitionIterator(updates.entrySet.iterator, true)
         while (partitionIter.hasNext) {
           partitionIter.next()
         }
-        debug(s"Incremental fetch context with session id ${session.id} returning " +
-          s"${partitionsToLogString(updates.keySet)}")
-        FetchResponse.of(Errors.NONE, 0, session.id, updates)
+        if (uncacheable) {
+          None
+        } else {
+          debug(s"Incremental fetch context with session id ${session.id} returning " +
+            s"${partitionsToLogString(updates.keySet)}")
+          Some(FetchResponse.of(Errors.NONE, 0, session.id, updates))
+        }
       }
     }
+    response.getOrElse(closeSession(0, updates))
   }
 
-  override def getThrottledResponse(throttleTimeMs: Int): FetchResponse = {
-    session.synchronized {
+  override def getThrottledResponse(throttleTimeMs: Int, updates: FetchSession.RESP_MAP): FetchResponse = {
+    val response = session.synchronized {
       // Check to make sure that the session epoch didn't change in between
       // creating this fetch context and generating this response.
       val expectedEpoch = JFetchMetadata.nextEpoch(reqMetadata.epoch)
       if (session.epoch != expectedEpoch) {
         info(s"Incremental fetch session ${session.id} expected epoch $expectedEpoch, but " +
           s"got ${session.epoch}.  Possible duplicate request.")
-        FetchResponse.of(Errors.INVALID_FETCH_SESSION_EPOCH, throttleTimeMs, session.id, new FetchSession.RESP_MAP)
+        Some(FetchResponse.of(Errors.INVALID_FETCH_SESSION_EPOCH, throttleTimeMs, session.id, new FetchSession.RESP_MAP))
+      } else if (!hasUncacheablePartition(updates, session.privileged)) {
+        Some(FetchResponse.of(Errors.NONE, throttleTimeMs, session.id, new FetchSession.RESP_MAP))
       } else {
-        FetchResponse.of(Errors.NONE, throttleTimeMs, session.id, new FetchSession.RESP_MAP)
+        None
       }
     }
+    response.getOrElse(closeSession(throttleTimeMs, new FetchSession.RESP_MAP))
+  }
+
+  private def closeSession(throttleTimeMs: Int, responseData: FetchSession.RESP_MAP): FetchResponse = {
+    // Called without the session lock held, since the cache lock must be taken first.
+    cache.remove(session)
+    debug(s"Incremental fetch context closing session ${session.id} because of an unauthorized or unknown partition, " +
+      s"returning ${partitionsToLogString(responseData.keySet)}")
+    FetchResponse.of(Errors.NONE, throttleTimeMs, INVALID_SESSION_ID, responseData)
   }
 }
 
@@ -789,7 +847,14 @@ class FetchSessionCache(private val maxEntries: Int,
 }
 
 class FetchManager(private val time: Time,
-                   private val cache: FetchSessionCache) extends Logging {
+                   private val cache: FetchSessionCache,
+                   private val maxPartitionsPerFetchSession: Int) extends Logging {
+
+  private val partitionLimitExceededMeter = new KafkaMetricsGroup(classOf[FetchSessionCache]).newMeter(
+    FetchSession.FETCH_SESSION_PARTITION_LIMIT_EXCEEDED_PER_SEC, "requests", TimeUnit.SECONDS)
+
+  def this(time: Time, cache: FetchSessionCache) = this(time, cache, Int.MaxValue)
+
   def newContext(reqVersion: Short,
                  reqMetadata: JFetchMetadata,
                  isFollower: Boolean,
@@ -808,6 +873,10 @@ class FetchManager(private val time: Time,
       val context = if (reqMetadata.epoch == FINAL_EPOCH) {
         // If the epoch is FINAL_EPOCH, don't try to create a new session.
         suffix = " Will not try to create a new session."
+        new SessionlessFetchContext(fetchData)
+      } else if (fetchData.size > maxPartitionsPerFetchSession) {
+        partitionLimitExceededMeter.mark()
+        suffix = s" Exceeds the limit of $maxPartitionsPerFetchSession partitions per session; serving without a session."
         new SessionlessFetchContext(fetchData)
       } else {
         new FullFetchContext(time, cache, reqMetadata, fetchData, reqVersion >= 13, isFollower)
@@ -833,13 +902,21 @@ class FetchManager(private val time: Time,
                 s", but request version $reqVersion means that we can not.")
               new SessionErrorContext(Errors.FETCH_SESSION_TOPIC_ID_ERROR, reqMetadata)
             } else {
-              val (added, updated, removed) = session.update(fetchData, toForget, reqMetadata)
+              val (added, updated, removed, notAdded) = session.update(fetchData, toForget, reqMetadata, maxPartitionsPerFetchSession)
               if (session.isEmpty) {
                 debug(s"Created a new sessionless FetchContext and closing session id ${session.id}, " +
                   s"epoch ${session.epoch}: after removing ${partitionsToLogString(removed)}, " +
                   s"there are no more partitions left.")
                 cache.remove(session)
                 new SessionlessFetchContext(fetchData)
+              } else if (!notAdded.isEmpty) {
+                partitionLimitExceededMeter.mark()
+                debug(s"Closing fetch session ${session.id} and falling back to a sessionless response: adding " +
+                  s"${notAdded.size} more partitions would exceed the configured limit of $maxPartitionsPerFetchSession.")
+                cache.remove(session)
+                val sessionlessFetchData = session.toSessionlessFetchData(topicNames)
+                notAdded.forEach(topicPart => sessionlessFetchData.put(topicPart, fetchData.get(topicPart)))
+                new SessionlessFetchContext(sessionlessFetchData)
               } else {
                 cache.touch(session, time.milliseconds())
                 session.epoch = JFetchMetadata.nextEpoch(session.epoch)
@@ -847,7 +924,7 @@ class FetchManager(private val time: Time,
                   s"epoch ${session.epoch}: added ${partitionsToLogString(added)}, " +
                   s"updated ${partitionsToLogString(updated)}, " +
                   s"removed ${partitionsToLogString(removed)}")
-                new IncrementalFetchContext(time, reqMetadata, session, topicNames)
+                new IncrementalFetchContext(time, reqMetadata, session, cache, topicNames)
               }
             }
           }
