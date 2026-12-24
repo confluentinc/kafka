@@ -170,6 +170,8 @@ class RPCProducerIdManager(brokerId: Int,
   private[transaction] var nextProducerIdBlock = new AtomicReference[ProducerIdsBlock](null)
   private val currentProducerIdBlock: AtomicReference[ProducerIdsBlock] = new AtomicReference(ProducerIdsBlock.EMPTY)
   private val requestInFlight = new AtomicBoolean(false)
+  // Setting the value of backoffDeadlineMs should be handled only in the response handler thread.
+  // Otherwise, consider using compareAndSet() instead of set().
   private val backoffDeadlineMs = new AtomicLong(NoRetry)
 
   override def hasValidBlock: Boolean = {
@@ -220,8 +222,6 @@ class RPCProducerIdManager(brokerId: Int,
         requestInFlight.compareAndSet(false, true) ) {
 
         sendRequest()
-        // Reset backoff after a successful send.
-        backoffDeadlineMs.set(NoRetry)
       }
     }
   }
@@ -285,6 +285,8 @@ class RPCProducerIdManager(brokerId: Int,
 
     if (!successfulResponse) {
       handleUnsuccessfulResponse()
+    } else {
+      backoffDeadlineMs.set(NoRetry)
     }
   }
 
@@ -297,6 +299,7 @@ class RPCProducerIdManager(brokerId: Int,
 
   private def handleTimeout(): Unit = {
     warn("Timed out when requesting AllocateProducerIds from the controller.")
+    backoffDeadlineMs.set(NoRetry)
     requestInFlight.set(false)
   }
 }
