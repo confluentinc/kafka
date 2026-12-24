@@ -2994,7 +2994,7 @@ public class StreamThreadTest {
     }
 
     @Test
-    public void shouldLogAndRecordSkippedRecordsForInvalidTimestamps() {
+    public void shouldLogAndRecordSkippedRecordsForInvalidTimestamps() throws InterruptedException {
         internalTopologyBuilder.addSource(null, "source1", null, null, null, topic1);
 
         final Properties properties = configProps(false);
@@ -3037,6 +3037,15 @@ public class StreamThreadTest {
             addRecord(mockConsumer, ++offset, 1L);
             addRecord(mockConsumer, ++offset, 1L);
             runOnce();
+
+            if (processingThreadsEnabled) {
+                // With processing threads, runOnce() hands the records to a task executor thread, which logs the
+                // skipped records after runOnce() has returned.
+                TestUtils.waitForCondition(
+                    () -> appender.getMessages().stream().anyMatch(message -> message.contains("offset=[5]")),
+                    "The skipped record at offset 5 was not logged"
+                );
+            }
 
             final List<String> strings = appender.getMessages();
 
