@@ -365,7 +365,8 @@ class BrokerServer(
 
       val fetchManager = new FetchManager(Time.SYSTEM,
         new FetchSessionCache(config.maxIncrementalFetchSessionCacheSlots,
-          KafkaServer.MIN_INCREMENTAL_FETCH_SESSION_EVICTION_MS))
+          KafkaServer.MIN_INCREMENTAL_FETCH_SESSION_EVICTION_MS),
+        config.maxPartitionsPerFetchSession)
 
       // Create the request processor objects.
       val raftSupport = RaftSupport(forwardingManager, metadataCache)
