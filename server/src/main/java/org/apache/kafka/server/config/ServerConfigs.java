@@ -18,6 +18,7 @@ package org.apache.kafka.server.config;
 
 import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.common.config.TopicConfig;
+import org.apache.kafka.common.protocol.MessageUtil;
 import org.apache.kafka.server.authorizer.Authorizer;
 public class ServerConfigs {
     /** ********* General Configuration ***********/
@@ -113,9 +114,23 @@ public class ServerConfigs {
     public static final int MAX_INCREMENTAL_FETCH_SESSION_CACHE_SLOTS_DEFAULT = 1000;
     public static final String MAX_INCREMENTAL_FETCH_SESSION_CACHE_SLOTS_DOC = "The maximum number of total incremental fetch sessions that we will maintain. FetchSessionCache is sharded into 8 shards and the limit is equally divided among all shards. Sessions are allocated to each shard in round-robin. Only entries within a shard are considered eligible for eviction.";
 
+    public static final String MAX_PARTITIONS_PER_FETCH_SESSION_CONFIG = "max.partitions.per.fetch.session";
+    public static final int MAX_PARTITIONS_PER_FETCH_SESSION_DEFAULT = 10000;
+    public static final String MAX_PARTITIONS_PER_FETCH_SESSION_DOC = "The maximum number of partitions a single incremental fetch session may cache. " +
+        "Full fetch requests with more partitions, and incremental fetch requests that would grow a session beyond it, are served without a session " +
+        "instead of being rejected. Replica fetchers whose partitions from one leader exceed this limit lose incremental fetch " +
+        "sessions entirely, so raise it (or num.replica.fetchers) on brokers with very large per-leader partition counts.";
+
     public static final String FETCH_MAX_BYTES_CONFIG = "fetch.max.bytes";
     public static final int FETCH_MAX_BYTES_DEFAULT = 55 * 1024 * 1024;
     public static final String FETCH_MAX_BYTES_DOC = "The maximum number of bytes we will return for a fetch request. Must be at least 1024.";
+
+    public static final String MESSAGE_MAX_ARRAY_LENGTH_CONFIG = "message.max.array.length";
+    public static final int MESSAGE_MAX_ARRAY_LENGTH_DEFAULT = MessageUtil.MAX_ARRAY_LENGTH;
+    public static final String MESSAGE_MAX_ARRAY_LENGTH_DOC = "The maximum number of elements the protocol message readers accept for any single array, rejecting " +
+        "larger declarations before reading them. Applies to every message this process parses, including " +
+        "requests, responses and on-disk state such as producer snapshots. Raise it if a legitimate message " +
+        "(for example a producer snapshot with more producer IDs) exceeds the limit.";
 
     /** ********* Request Limit Configuration **************/
     public static final String MAX_REQUEST_PARTITION_SIZE_LIMIT_CONFIG = "max.request.partition.size.limit";

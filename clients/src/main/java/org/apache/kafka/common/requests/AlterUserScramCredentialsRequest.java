@@ -89,7 +89,7 @@ public class AlterUserScramCredentialsRequest extends AbstractRequest {
 
     // Do not print salt or saltedPassword
     @Override
-    public String toString() {
+    public String toString(boolean verbose) {
         JsonNode json = AlterUserScramCredentialsRequestDataJsonConverter.write(data, version()).deepCopy();
 
         for (JsonNode upsertion : json.get("upsertions")) {
