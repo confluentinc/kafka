@@ -79,6 +79,10 @@ public class IntegrationTestUtils {
     }
 
     public static Socket connect(int port) throws IOException {
-        return new Socket("localhost", port);
+        Socket socket = new Socket("localhost", port);
+        // A response that never arrives must fail the test after 3 minutes. Without a read timeout the test thread
+        // blocks in the socket read until the CI job is killed.
+        socket.setSoTimeout(180000);
+        return socket;
     }
 }
