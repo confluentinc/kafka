@@ -1587,7 +1587,9 @@ project(':group-coordinator') {
     implementation libs.jacksonJDK8Datatypes
     implementation libs.metrics
     implementation libs.hdrHistogram
-    implementation libs.re2j
+    implementation(libs.re2j) {
+      exclude group: 'org.jspecify', module: 'jspecify'
+    }
     implementation libs.slf4jApi
 
     testImplementation project(':clients').sourceSets.test.output
@@ -2552,7 +2554,9 @@ project(':tools') {
     implementation libs.jacksonJDK8Datatypes
     implementation libs.joptSimple
     implementation libs.slf4jApi
-    implementation libs.re2j
+    implementation(libs.re2j) {
+      exclude group: 'org.jspecify', module: 'jspecify'
+    }
 
     implementation libs.jose4j                    // for SASL/OAUTHBEARER JWT validation
     implementation libs.jacksonJakartarsJsonProvider
