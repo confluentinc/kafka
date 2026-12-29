@@ -17,6 +17,7 @@
 package org.apache.kafka.coordinator.group;
 
 import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.errors.InvalidRegularExpression;
 import org.apache.kafka.image.MetadataImage;
 
 import com.dynatrace.hash4j.hashing.Hashing;
@@ -26,12 +27,15 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 public class UtilsTest {
     private static final Uuid FOO_TOPIC_ID = Uuid.randomUuid();
@@ -233,5 +237,15 @@ public class UtilsTest {
             FOO_TOPIC_NAME, 123L
         );
         assertNotEquals(Utils.computeGroupHash(map1), Utils.computeGroupHash(map2));
+    }
+
+    @Test
+    public void testCaseInsensitiveRegularExpressionIsValid() {
+        assertTimeoutPreemptively(Duration.ofSeconds(10), () -> Utils.throwIfRegularExpressionIsInvalid("(?i)\u1c80"));
+    }
+
+    @Test
+    public void testOversizedRegularExpressionIsInvalid() {
+        assertThrows(InvalidRegularExpression.class, () -> Utils.throwIfRegularExpressionIsInvalid("(a{1000}){1000}"));
     }
 }
