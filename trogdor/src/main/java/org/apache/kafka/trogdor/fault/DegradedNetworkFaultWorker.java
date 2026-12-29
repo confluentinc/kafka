@@ -46,6 +46,13 @@ public class DegradedNetworkFaultWorker implements TaskWorker {
 
     private static final Logger log = LoggerFactory.getLogger(DegradedNetworkFaultWorker.class);
 
+    // How long tbf may queue packets before dropping them. netem's queue limit gets the same allowance on top of the delay.
+    private static final int TBF_LATENCY_MS = 500;
+    // netem's default queue limit, in packets.
+    private static final long NETEM_DEFAULT_LIMIT_PACKETS = 1000;
+    // Packet size used to convert a byte budget into a netem queue limit (which is counted in packets).
+    private static final long MAX_PACKET_BYTES = 1500;
+
     private final String id;
     private final Map<String, DegradedNetworkFaultSpec.NodeDegradeSpec> nodeSpecs;
     private WorkerStatusTracker status;
@@ -104,6 +111,13 @@ public class DegradedNetworkFaultWorker implements TaskWorker {
 
     /**
      * Constructs the appropriate "tc" commands to apply latency and rate limiting, if they are non zero.
+     * <p>
+     * When both latency and a rate limit are requested, the rate limit is applied by netem itself rather than by a
+     * tbf child qdisc. netem gives every packet its own randomly jittered delay, and on its own it releases packets
+     * in order of their delay expiry, which reorders a stream whenever the jitter exceeds the gap between packets.
+     * TCP treats heavy reordering as loss and keeps its congestion window tiny, so a jittered netem followed by tbf
+     * caps throughput far below the requested rate. With {@code rate} set, netem never schedules a packet ahead of
+     * the one before it, so packet order is preserved while both the delay and the rate limit still apply.
      */
     private void enableTrafficControl(Platform platform, String networkDevice, int delayMs, int rateLimitKbps) throws IOException {
         if (delayMs > 0) {
@@ -111,14 +125,10 @@ public class DegradedNetworkFaultWorker implements TaskWorker {
             List<String> delay = new ArrayList<>();
             rootHandler(networkDevice, delay::add);
             netemDelay(delayMs, deviationMs, delay::add);
-            platform.runCommand(delay.toArray(new String[0]));
-
             if (rateLimitKbps > 0) {
-                List<String> rate = new ArrayList<>();
-                childHandler(networkDevice, rate::add);
-                tbfRate(rateLimitKbps, rate::add);
-                platform.runCommand(rate.toArray(new String[0]));
+                netemRate(rateLimitKbps, delayMs, delay::add);
             }
+            platform.runCommand(delay.toArray(new String[0]));
         } else if (rateLimitKbps > 0) {
             List<String> rate = new ArrayList<>();
             rootHandler(networkDevice, rate::add);
@@ -137,14 +147,6 @@ public class DegradedNetworkFaultWorker implements TaskWorker {
     }
 
     /**
-     * Construct the first part of a "tc" command to define a qdisc child handler for the given interface. This can
-     * only be used if a root handler has been appropriately defined first (as in {@link #rootHandler}).
-     */
-    private void childHandler(String networkDevice, Consumer<String> consumer) {
-        Stream.of("sudo", "tc", "qdisc", "add", "dev", networkDevice, "parent", "1:1", "handle", "10:").forEach(consumer);
-    }
-
-    /**
      * Construct the second part of a "tc" command that defines a netem (Network Emulator) filter that will apply some
      * amount of latency with a small amount of deviation. The distribution of the latency deviation follows a so-called
      * Pareto-normal distribution. This is the formal name for the 80/20 rule, which might better represent real-world
@@ -156,11 +158,30 @@ public class DegradedNetworkFaultWorker implements TaskWorker {
     }
 
     /**
+     * Construct the trailing part of a netem "tc" command that rate limits the packets going through it. netem holds
+     * every packet that is waiting out its delay or its turn on the rate-limited link in a single queue, so the queue
+     * limit is sized to hold the requested rate for the delay plus {@link #TBF_LATENCY_MS} of queueing, which matches
+     * the queueing that tbf allows when it is used on its own (assuming full-sized 1500 byte packets).
+     */
+    private void netemRate(int rateLimitKbit, int delayMs, Consumer<String> consumer) {
+        Stream.of("rate", String.format("%dkbit", rateLimitKbit),
+                "limit", Long.toString(netemLimitPackets(rateLimitKbit, delayMs))).forEach(consumer);
+    }
+
+    static long netemLimitPackets(int rateLimitKbit, int delayMs) {
+        // Computed in floating point so that large rates and delays cannot overflow.
+        double bytesQueued = rateLimitKbit * 1000.0 / 8 * ((double) delayMs + TBF_LATENCY_MS) / 1000;
+        double packets = Math.ceil(bytesQueued / MAX_PACKET_BYTES);
+        return (long) Math.min(Integer.MAX_VALUE, Math.max(NETEM_DEFAULT_LIMIT_PACKETS, packets));
+    }
+
+    /**
      * Construct the second part of a "tc" command that defines a tbf (token buffer filter) that will rate limit the
      * packets going through a qdisc.
      */
     private void tbfRate(int rateLimitKbit, Consumer<String> consumer) {
-        Stream.of("tbf", "rate", String.format("%dkbit", rateLimitKbit), "burst", "1mbit", "latency", "500ms").forEach(consumer);
+        Stream.of("tbf", "rate", String.format("%dkbit", rateLimitKbit), "burst", "1mbit",
+                "latency", String.format("%dms", TBF_LATENCY_MS)).forEach(consumer);
     }
 
     /**
