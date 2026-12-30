@@ -418,7 +418,7 @@ class ConfigAdminManagerTest {
   @Test
   def testPreprocessIncrementalValidationFailureLogging(): Unit = {
     val manager = newConfigAdminManager(1)
-    Using.resource(LogCaptureAppender.createAndRegister(classOf[ConfigAdminManager])) { appender =>
+    Using.resource(LogCaptureAppender.createAndRegister()) { appender =>
       val broker1 = new IAlterConfigsResource().
         setResourceName("1").
         setResourceType(BROKER.id()).
