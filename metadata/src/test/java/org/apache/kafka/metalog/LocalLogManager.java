@@ -577,10 +577,10 @@ public final class LocalLogManager implements RaftClient<ApiMessageAndVersion>, 
                             if (batch.newLeader.equals(sharedLeader)) {
                                 log.debug("Node {}: Executing handleLeaderChange {}",
                                     nodeId, sharedLeader);
-                                listenerData.handleLeaderChange(entryOffset, batch.newLeader);
                                 if (batch.newLeader.epoch() > leader.epoch()) {
                                     leader = batch.newLeader;
                                 }
+                                listenerData.handleLeaderChange(entryOffset, batch.newLeader);
                             } else {
                                 log.debug("Node {}: Ignoring {} since it doesn't match the latest known leader {}",
                                         nodeId, batch.newLeader, sharedLeader);
@@ -792,7 +792,7 @@ public final class LocalLogManager implements RaftClient<ApiMessageAndVersion>, 
         if (batch.isEmpty()) {
             throw new IllegalArgumentException("Batch cannot be empty");
         }
-        return shared.tryAppend(nodeId, leader.epoch(), requiredEndOffset, batch);
+        return shared.tryAppend(nodeId, epoch, requiredEndOffset, batch);
     }
 
     @Override
