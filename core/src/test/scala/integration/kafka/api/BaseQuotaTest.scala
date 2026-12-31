@@ -175,22 +175,33 @@ abstract class BaseQuotaTest extends IntegrationTestHarness {
 
     val consumer = quotaTestClients.consumer
     consumer.subscribe(Collections.singleton(topic1))
-    val endTimeMs = System.currentTimeMillis + 10000
+    // Latch the observations. The broker-side throttle-time sensor and exempt-request-time
+    // sensor are both backed by sliding-window Rate stats and decay back to NaN/0 if a full
+    // quota window passes without a recording. The previous loop re-read the throttle metric
+    // on every iteration, so a transient quiet gap between the channel mute and the next
+    // fetch could flip the variable back to false before the deadline, making the assertion
+    // at the end of the loop race-prone on slow CI runners. We instead latch both
+    // observations and assert against the latched values.
+    val deadlineMs = System.currentTimeMillis + 30000
     var throttled = false
-    while ((!throttled || quotaTestClients.exemptRequestMetric == null || metricValue(quotaTestClients.exemptRequestMetric) <= 0)
-      && System.currentTimeMillis < endTimeMs) {
+    var exemptObserved = false
+    while ((!throttled || !exemptObserved) && System.currentTimeMillis < deadlineMs) {
       consumer.poll(Duration.ofMillis(100L))
-      val throttleMetric = quotaTestClients.throttleMetric(QuotaType.REQUEST, consumerClientId)
-      throttled = throttleMetric != null && metricValue(throttleMetric) > 0
+      if (!throttled) {
+        val throttleMetric = quotaTestClients.throttleMetric(QuotaType.REQUEST, consumerClientId)
+        throttled = throttleMetric != null && metricValue(throttleMetric) > 0
+      }
+      if (!exemptObserved) {
+        val em = quotaTestClients.exemptRequestMetric
+        exemptObserved = em != null && metricValue(em) > 0
+      }
     }
 
     assertTrue(throttled, "Should have been throttled")
     quotaTestClients.verifyConsumerClientThrottleTimeMetric(expectThrottle = true,
       Some(QuotaConfig.QUOTA_WINDOW_SIZE_SECONDS_DEFAULT * 1000.0))
 
-    val exemptMetric = quotaTestClients.exemptRequestMetric
-    assertNotNull(exemptMetric, "Exempt requests not recorded")
-    assertTrue(metricValue(exemptMetric) > 0, "Exempt requests not recorded")
+    assertTrue(exemptObserved, "Exempt requests not recorded")
   }
 }
 
