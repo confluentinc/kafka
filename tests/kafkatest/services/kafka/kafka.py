@@ -996,7 +996,9 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
         try:
             if self.runs_native(node):
                 return [int(pid) for pid in node.account.ssh_capture(f"pgrep {self.java_class_name()}", allow_fail=True)]
-            return node.account.java_pids(self.java_class_name())
+            cmd = "jcmd | grep -e %s -e %s | awk '{print $1}'" % (self.java_class_name(), self.deprecated_cp_java_class_name())
+            pid_arr = [pid for pid in node.account.ssh_capture(cmd, allow_fail=True, callback=int)]
+            return pid_arr
         except (RemoteCommandError, ValueError) as e:
             return []
 
@@ -1059,8 +1061,10 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
     def clean_node(self, node):
         JmxMixin.clean_node(self, node)
         self.security_config.clean_node(node)
-        node.account.kill_process(self.java_class_name(),
-                                  clean_shutdown=False, allow_fail=True)
+        node.account.kill_java_processes(self.java_class_name(),
+                                         clean_shutdown=False, allow_fail=True)
+        node.account.kill_java_processes(self.deprecated_cp_java_class_name(),
+                                         clean_shutdown=False, allow_fail=True)
         node.account.ssh("sudo rm -rf -- %s" % KafkaService.PERSISTENT_ROOT, allow_fail=False)
 
     def kafka_metadata_quorum_cmd(self, node, kafka_security_protocol=None, use_controller_bootstrap=False):
@@ -2162,6 +2166,9 @@ class KafkaService(KafkaPathResolverMixin, JmxMixin, Service):
 
     def java_class_name(self):
         return r"kafka\.Kafka"
+
+    def deprecated_cp_java_class_name(self):
+        return "io.confluent.support.metrics.SupportedKafka"
 
     def describe_consumer_group_members(self, group, node=None, command_config=None):
         """ Describe a consumer group.
