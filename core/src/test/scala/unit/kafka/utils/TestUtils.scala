@@ -1667,12 +1667,23 @@ object TestUtils extends Logging {
     // Make log directory of the partition on the leader broker inaccessible by replacing it with a file
     val localLog = leaderBroker.replicaManager.localLogOrException(partition)
     val logDir = localLog.dir.getParentFile
-    CoreUtils.swallow(Utils.delete(logDir), this)
+
+    // Force delete the directory and all its contents with retry logic
+    if (logDir.exists()) {
+      waitUntilTrue(
+        () => Try(Utils.delete(logDir)).isSuccess,
+        s"Failed to delete directory $logDir after retries"
+      )
+    }
+
+    // Wait for directory deletion to complete
+    waitUntilTrue(() => !logDir.exists(), "Expected log directory to be deleted", 5000L)
+
     Files.createFile(logDir.toPath)
     assertTrue(logDir.isFile)
 
     if (failureType == Roll) {
-      assertThrows(classOf[KafkaStorageException], () => leaderBroker.replicaManager.getLog(partition).get.roll())
+      assertThrows(classOf[KafkaStorageException], () => localLog.roll())
     } else if (failureType == Checkpoint) {
       leaderBroker.replicaManager.checkpointHighWatermarks()
     }
